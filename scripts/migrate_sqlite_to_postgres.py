@@ -21,7 +21,8 @@ TABLES = [
     "users", "uploads", "meta_publications", "pr_ads", "follower_overrides",
     "final_results", "monthly_follower_totals", "system_settings",
     "fb_ad_accounts", "fb_campaigns", "fb_ads", "fb_creatives",
-    "fb_insights", "fb_sync_log",
+    "fb_insights", "fb_sync_log", "fb_instagram_accounts", "ig_accounts", "ig_media",
+    "fb_period_totals", "growth_monthly_inputs", "scheduled_sync_runs",
 ]
 
 

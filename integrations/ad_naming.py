@@ -42,3 +42,15 @@ def profile_from_ad_names(*names: object) -> str | None:
     """Resolve a Novakid Instagram username from the ad naming convention."""
     match = region_profile_from_ad_names(*names)
     return match[1] if match else None
+
+
+def publication_candidates(name: object, media_id: object = None) -> list[str]:
+    """Keep exact names first; allow an explicit trailing _<publication ID>."""
+    text = str(name or "").strip()
+    suffix = re.fullmatch(r".+_(\d+)", text)
+    values = [text, suffix.group(1) if suffix else "", str(media_id or "").strip()]
+    return list(dict.fromkeys(value for value in values if value))
+
+
+def is_ba_campaign(name: object) -> bool:
+    return bool(re.search(r"(?:^|[\[\s])a:ba(?=$|[\]_\s-])", str(name or ""), re.I))

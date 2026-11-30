@@ -8,7 +8,7 @@ from core.config import ACCOUNT_ALIASES, now_utc
 from core.csv_import import clean_id, is_novakid_account, recalc_final
 from core.database import connect_db
 from core.i18n import tr
-from integrations.ad_naming import profile_from_ad_names
+from integrations.ad_naming import profile_from_ad_names, publication_candidates
 from integrations.facebook_ads_client import is_configured
 from integrations.facebook_ads_sync import MAX_SYNC_DAYS, sync_ad_account
 
@@ -46,7 +46,7 @@ def resolve_paid_rows(
         media_id = clean_id(ad.get("effective_instagram_media_id"))
         publication_id: Optional[str] = None
         account: Optional[str] = None
-        for candidate in (name_id, media_id):
+        for candidate in publication_candidates(name_id, media_id):
             accounts = meta_accounts_by_id.get(candidate) if candidate else None
             if accounts and len(accounts) == 1:
                 publication_id, account = candidate, next(iter(accounts))
@@ -111,11 +111,12 @@ def _store_paid_from_synced_ads(
     accounts: set[str],
     username: str,
     ad_account_ids: list[str],
+    allow_empty: bool = False,
 ) -> tuple[bool, list[str]]:
     """Materialize paid rows from already stored fb_* tables without an API call."""
     with connect_db() as conn:
         period_ads = _period_ads(conn, ad_account_ids, period_start, period_end)
-        if not period_ads:
+        if not period_ads and not allow_empty:
             return False, [tr(
                 "No synchronized Ads data was found for this period. Existing paid followers were left unchanged.",
                 "За этот период не найдены синхронизированные данные Ads. Существующие paid-подписчики не изменены.",

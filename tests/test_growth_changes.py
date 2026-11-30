@@ -1,0 +1,210 @@
+from __future__ import annotations
+
+import tempfile
+import unittest
+from datetime import date, datetime, timezone, timedelta
+from pathlib import Path
+from unittest.mock import patch
+
+import pandas as pd
+
+from core import db, database
+from core.ads_reporting import enrich_ads, ads_totals, report_ad_names
+from core.growth import INPUT_COLUMNS, calculate_growth, growth_totals, reference_rows, save_growth_inputs, growth_report
+from integrations.ad_naming import is_ba_campaign, publication_candidates
+from integrations.ads_paid_followers import resolve_paid_rows
+from integrations import facebook_ads_client as client, facebook_ads_sync as sync, scheduled_ads_sync as worker
+
+
+class GrowthCalculationTests(unittest.TestCase):
+    def test_prefixed_id_keeps_exact_name_first_and_matches_numeric_post(self):
+        self.assertEqual(publication_candidates("ukteacher_1903039303", "22"), ["ukteacher_1903039303", "1903039303", "22"])
+        rows, unresolved = resolve_paid_rows([{"ad_name": "ukteacher_1903039303", "followers": 4, "spend": 8}], {"1903039303": {"novakid_de"}}, {}, {"novakid_de"})
+        self.assertEqual(rows[("novakid_de", "1903039303")]["followers"], 4)
+        self.assertFalse(unresolved)
+
+    def test_ba_boundary_and_case(self):
+        for name in ("[a:ba]", "[A:BA_multiplyreels]", "a:ba"):
+            self.assertTrue(is_ba_campaign(name))
+        for name in ("[a:banner]", "[a:basic]", "a:post", "data:ba"):
+            self.assertFalse(is_ba_campaign(name))
+
+    def test_weighted_cpf_and_shares_and_unknown_are_preserved(self):
+        rows = []
+        for total, follows, spend in [(100, 10, 50), (300, 90, 90)]:
+            row = {c: 0 for c in INPUT_COLUMNS}
+            row.update(account="x", month="2026-10", total_new_followers=total, smm_followers=follows, smm_spend=spend)
+            rows.append(row)
+        result = calculate_growth(pd.DataFrame(rows))
+        total = growth_totals(result).iloc[0]
+        self.assertEqual(total.smm_cpf, 1.4)
+        self.assertEqual(total.smm_share, 25)
+        self.assertEqual(total.mix_followers, 300)
+        result.loc[0, "paid_social_followers"] = None
+        self.assertTrue(pd.isna(growth_totals(result).iloc[0].mix_followers))
+
+    def test_zero_denominator_has_no_cpf_and_negative_residual_is_visible(self):
+        row = {c: 0 for c in INPUT_COLUMNS}
+        row.update(total_new_followers=2, ba_followers=3)
+        r = calculate_growth(pd.DataFrame([row])).iloc[0]
+        self.assertEqual(r.mix_followers, -1)
+        self.assertTrue(pd.isna(r.smm_cpf))
+
+    def test_import_uses_source_blank_channel_semantics_and_excludes_total_rows(self):
+        cols = ["Month", "Region", "TOTAL NEW FOLLOWERS", *[f"c{i}" for i in range(15)]]
+        frame = pd.DataFrame([["January 2026", "DE", 100, 10, 2.5, None, 0, None, None, 5, 4, None, None, None, 85, None, None, 50], ["TOTAL", None, 100] + [None]*15], columns=cols)
+        result = reference_rows(frame)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result.iloc[0].account, "novakid_de")
+        self.assertEqual(result.iloc[0].smm_spend, 25)
+        self.assertEqual(result.iloc[0].organic_followers, 0)
+        self.assertIsNone(result.iloc[0].ba_spend)
+
+    def test_weekly_slot_is_friday_in_istanbul_and_before_time_uses_previous_week(self):
+        self.assertEqual(worker.latest_due(datetime(2026, 11, 20, 0, 0, tzinfo=timezone.utc)).isoformat(), "2026-11-20T03:00:00+03:00")
+        self.assertEqual(worker.latest_due(datetime(2026, 11, 19, 23, 59, tzinfo=timezone.utc)).day, 13)
+
+    def test_monthly_slot_starts_at_three_local_and_friday_remains_scheduled(self):
+        before = datetime(2026, 11, 30, 23, 59, tzinfo=timezone.utc)
+        self.assertEqual(worker.latest_due(before).isoformat(), "2026-11-27T03:00:00+03:00")
+        due = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc)
+        self.assertEqual(worker.latest_due(due).isoformat(), "2026-12-01T03:00:00+03:00")
+        self.assertEqual(worker.latest_due(due + timedelta(days=1)).day, 1)
+        self.assertEqual(worker.latest_due(due + timedelta(days=3)).day, 4)
+
+    def test_first_on_friday_uses_one_slot_across_year_boundary(self):
+        due = datetime(2027, 1, 1, 0, 0, tzinfo=timezone.utc)
+        self.assertEqual(worker.latest_due(due).isoformat(), "2027-01-01T03:00:00+03:00")
+        self.assertEqual(worker.latest_due(due - timedelta(minutes=1)).day, 25)
+
+    @patch.object(client, "_get")
+    def test_links_use_individual_ad_and_optional_error_does_not_hide_instagram(self, get):
+        get.side_effect = [{"creative": {"instagram_permalink_url": "https://instagram.com/p/a"}}, client.FacebookApiError("permission", 10)]
+        r = client.get_ad_links("123")
+        self.assertEqual([c.args[0] for c in get.call_args_list], ["123", "123"])
+        self.assertEqual(r["instagram_permalink_url"], "https://instagram.com/p/a")
+        self.assertIn("permission", r["link_error"])
+
+    @patch.object(client, "_get_all_pages", return_value=[])
+    def test_account_total_has_no_daily_increment(self, get):
+        client.get_account_totals("act_1", "2026-10-01", "2026-10-31")
+        self.assertEqual(get.call_args.args[1]["level"], "account")
+        self.assertNotIn("time_increment", get.call_args.args[1])
+
+
+class GrowthDatabaseTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        for target, field, value in [(database, "DB_PATH", root/"test.db"), (database, "IS_POSTGRES", False), (db, "DB_PATH", root/"test.db"), (db, "IS_POSTGRES", False), (db, "UPLOAD_DIR", root/"uploads"), (db, "BACKUP_DIR", root/"backups")]:
+            p = patch.object(target, field, value)
+            p.start()
+            self.addCleanup(p.stop)
+        with patch.object(db, "maybe_create_weekly_backup"), patch.object(db, "ensure_default_admin"):
+            db.init_db()
+        with database.connect_db() as conn:
+            conn.execute("INSERT INTO fb_ad_accounts VALUES('act_1','Main',NULL,1,'now')")
+            conn.execute("INSERT INTO fb_campaigns VALUES('c1','act_1','[r:de][c:smm]','OUTCOME','ACTIVE',NULL,'now')")
+            conn.execute("INSERT INTO fb_ads(ad_id,campaign_id,name,updated_at) VALUES('a1','c1','teacher_111','now')")
+            conn.execute("INSERT INTO fb_ads(ad_id,campaign_id,name,updated_at) VALUES('a2','c1','111','now')")
+            for ad, spend in (("a1", 30), ("a2", 70)):
+                conn.execute("INSERT INTO fb_insights VALUES(?, '2026-10-03','2026-10-03',?,100,80,10,5)", (ad, spend))
+            conn.execute("""INSERT INTO meta_publications(account,period_start,period_end,month,publication_id,meta_followers,uploaded_by,uploaded_at)
+                VALUES('novakid_de','2026-10-01','2026-10-31','2026-10','111',20,'u','now')""")
+            conn.commit()
+
+    def test_schema_upgrade_is_idempotent(self):
+        with database.connect_db() as conn:
+            db.ensure_schema_columns(conn)
+            db.ensure_growth_schema(conn)
+            db.ensure_growth_schema(conn)
+            self.assertIn("created_time", db._table_columns(conn, "fb_ads"))
+
+    def test_shared_post_cpf_uses_combined_spend_and_matching_period_only(self):
+        from screens.facebook_ads import _ads_overview_df
+        ads = _ads_overview_df(["act_1"], date(2026, 10, 1), date(2026, 10, 31))
+        result = enrich_ads(ads, "2026-10-01", "2026-10-31")
+        self.assertEqual(result.cpf_meta.tolist(), [5, 5])
+        self.assertEqual(ads_totals(result)["cpf"], 10)
+        other = enrich_ads(ads, "2026-10-01", "2026-10-30")
+        self.assertTrue(other.cpf_meta.isna().all())
+
+    def test_report_names_keep_prefix(self):
+        result = report_ad_names(pd.DataFrame([dict(account="novakid_de", period_start="2026-10-01", period_end="2026-10-31", publication_id="111")]))
+        self.assertEqual(result.iloc[0].ad_name, "111; teacher_111")
+
+    def test_scheduler_claim_once_retries_errors_but_not_success(self):
+        now = datetime(2026, 11, 20, tzinfo=timezone.utc)
+        slot = now.isoformat()
+        self.assertTrue(worker.claim_run(slot, now))
+        self.assertFalse(worker.claim_run(slot, now))
+        with database.connect_db() as conn:
+            conn.execute("UPDATE scheduled_sync_runs SET status='error',finished_at=?", ("2026-11-20T00:00:00Z",))
+        self.assertFalse(worker.claim_run(slot, now + timedelta(minutes=30)))
+        self.assertTrue(worker.claim_run(slot, now + timedelta(hours=2)))
+        with database.connect_db() as conn:
+            conn.execute("UPDATE scheduled_sync_runs SET status='ok'")
+        self.assertFalse(worker.claim_run(slot, now + timedelta(days=2)))
+
+    def test_manual_inputs_do_not_change_api_and_viewer_cannot_save(self):
+        frame = pd.DataFrame([dict(account="novakid_de", month="2026-10", total_new_followers=100, smm_followers=30)])
+        with self.assertRaises(PermissionError):
+            save_growth_inputs(frame, {"role": "viewer", "username": "x"})
+        save_growth_inputs(frame, {"role": "manager", "username": "x"})
+        report, _ = growth_report("2026-10")
+        row = report[report.account == "novakid_de"].iloc[0]
+        self.assertEqual(row.total_new_followers, 100)
+        self.assertEqual(row.smm_followers, 30)
+        self.assertTrue(pd.isna(row.smm_api_followers))  # no completed sync log
+        self.assertEqual(db.db_df("SELECT SUM(instagram_followers) AS n FROM fb_insights").iloc[0].n, 10)
+
+    @patch.object(sync, "get_instagram_accounts", return_value=[])
+    @patch.object(sync, "get_account_totals", return_value={"spend": "80", "reach": "90", "instagram_profile_follow": "8", "account_currency": "USD"})
+    @patch.object(sync, "get_ad_links", return_value={"preview_shareable_link": "https://fb.me/ad", "link_error": None})
+    @patch.object(sync, "get_ads_by_ids", return_value=[{"id": "a1", "name": "teacher_111", "created_time": "2026-01-01", "campaign": {"id": "c1", "name": "[r:de][c:smm]"}}])
+    @patch.object(sync, "get_insights", return_value=[{"ad_id": "a1", "date_start": "2026-10-03", "date_stop": "2026-10-03", "spend": "80", "instagram_profile_follow": "8"}])
+    def test_sync_replaces_snapshot_stores_links_and_deduped_total(self, *_):
+        r = sync.sync_ad_account("act_1", date(2026, 10, 1), date(2026, 10, 31), enforce_cooldown=False)
+        self.assertEqual(r.status, "ok", r.message)
+        self.assertEqual(db.db_df("SELECT * FROM fb_insights").ad_id.tolist(), ["a1"])
+        self.assertEqual(db.db_df("SELECT * FROM fb_period_totals").iloc[0].reach, 90)
+        self.assertEqual(db.db_df("SELECT * FROM fb_ads WHERE ad_id='a1'").iloc[0].preview_shareable_link, "https://fb.me/ad")
+
+    @patch.object(sync, "get_insights", side_effect=client.FacebookApiError("fail"))
+    def test_failed_api_read_preserves_snapshot(self, _):
+        result = sync.sync_ad_account("act_1", date(2026, 10, 1), date(2026, 10, 31), enforce_cooldown=False)
+        self.assertEqual(result.status, "error")
+        self.assertEqual(len(db.db_df("SELECT * FROM fb_insights")), 2)
+
+    @patch.object(worker, "sync_ad_account", return_value=sync.SyncResult(account_id="act_1"))
+    def test_first_of_month_refreshes_only_previous_complete_month(self, sync_account):
+        worker.refresh_recent_periods(date(2026, 11, 1))
+        sync_account.assert_called_once_with(
+            "act_1", date(2026, 10, 1), date(2026, 10, 31),
+            triggered_by="scheduled_ads_sync", enforce_cooldown=False,
+        )
+
+    @patch.object(worker, "sync_ad_account", return_value=sync.SyncResult(account_id="act_1"))
+    def test_weekly_refresh_updates_report_but_preserves_manual_followers(self, sync_account):
+        with database.connect_db() as conn:
+            conn.execute("INSERT INTO follower_overrides VALUES('novakid_de','2026-10-01','2026-10-31','111',3,'u','now')")
+        worker.refresh_recent_periods(date(2026, 11, 2))
+        row = db.db_df("SELECT * FROM final_results").iloc[0]
+        self.assertEqual(row.imported_pr_followers, 10)
+        self.assertEqual(row.manual_pr_followers, 3)
+        self.assertEqual(row.pr_followers, 3)
+        self.assertEqual(sync_account.call_count, 2)
+
+    @patch.object(worker, "_store_paid_from_synced_ads")
+    @patch.object(worker, "sync_ad_account", side_effect=[sync.SyncResult(account_id="act_1"), sync.SyncResult(account_id="act_2", status="error", message="failed")])
+    def test_weekly_partial_failure_does_not_rebuild_reports(self, sync_account, store):
+        with database.connect_db() as conn:
+            conn.execute("INSERT INTO fb_ad_accounts VALUES('act_2','Other',NULL,1,'now')")
+        with self.assertRaisesRegex(RuntimeError, "failed"):
+            worker.refresh_recent_periods(date(2026, 11, 2))
+        store.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

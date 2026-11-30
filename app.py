@@ -15,6 +15,7 @@ from screens.dashboard import page_dashboard
 from screens.facebook_ads import page_facebook_ads
 from screens.history import page_upload_history
 from screens.organic_posts import page_organic_posts
+from screens.paid_social import page_paid_social
 from screens.profile import page_profile
 from screens.reports import page_report
 from screens.upload_meta import page_upload_meta
@@ -136,6 +137,7 @@ def sidebar(user: dict) -> str:
             pages.append(("Upload Meta", tr("Upload Meta", "Загрузка Meta")))
         if has_permission(user, "view_reports"):
             pages.append(("Reports", tr("Reports", "Отчеты")))
+            pages.append(("Paid Social", "Paid Social & Growth"))
         if has_permission(user, "view_fb_ads"):
             pages.append(("Facebook Ads", "Facebook Ads"))
         if has_permission(user, "view_history"):
@@ -175,6 +177,8 @@ def main() -> None:
         page_upload_meta(user)
     elif page == "Reports":
         page_report(user)
+    elif page == "Paid Social":
+        page_paid_social(user)
     elif page == "Facebook Ads":
         page_facebook_ads(user)
     elif page == "Upload history":

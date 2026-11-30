@@ -202,7 +202,7 @@ def get_ads_by_ids(ad_ids: list[str], chunk_size: int = 50) -> list[dict]:
     def fetch_chunk(chunk: list[str]) -> None:
         try:
             fields = (
-                "id,name,status,adset_id,"
+                "id,name,status,adset_id,created_time,"
                 "campaign{id,name,objective,status,created_time},"
                 "creative{id,title,body,image_url,thumbnail_url,video_id,instagram_user_id,effective_instagram_media_id}"
             )
@@ -287,3 +287,36 @@ def get_insights(
         results.extend(_get_insights_resilient(account_id, window_start, window_end, region_code))
         window_start = window_end + timedelta(days=1)
     return results
+
+
+def get_ad_links(ad_id: str) -> dict:
+    """Request each ad separately; optional permissions must not block insights."""
+    result = {}
+    errors = []
+    for field in ("creative{instagram_permalink_url}", "preview_shareable_link"):
+        try:
+            payload = _get(ad_id, {"fields": field})
+            if field.startswith("creative"):
+                result["instagram_permalink_url"] = (payload.get("creative") or {}).get("instagram_permalink_url")
+            else:
+                result["preview_shareable_link"] = payload.get(field)
+        except FacebookApiError as exc:
+            errors.append(str(exc))
+    result["link_error"] = "; ".join(errors) or None
+    return result
+
+
+def get_account_totals(account_id: str, since: str, until: str, region_code: str | None = None) -> dict:
+    """One whole-period account insight: reach cannot be summed over days/ads."""
+    params = {
+        "level": "account",
+        "fields": "spend,impressions,reach,clicks,actions,conversions,instagram_profile_follow,account_currency",
+        "time_range": json.dumps({"since": since, "until": until}),
+        "use_unified_attribution_setting": "true",
+    }
+    if region_code:
+        params["filtering"] = json.dumps([
+            {"field": "campaign.name", "operator": "CONTAIN", "value": f"[r:{region_code}]"}
+        ])
+    rows = _get_all_pages(f"{account_id}/insights", params)
+    return rows[0] if rows else {}

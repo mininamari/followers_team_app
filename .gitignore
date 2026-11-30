@@ -10,6 +10,7 @@
 backups/
 data/backups/
 data/uploads/
+data/reference_growth_*.csv
 uploads/
 
 __pycache__/

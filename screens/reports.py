@@ -3,12 +3,14 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
+from core.ads_reporting import report_ad_names
 from core.auth import has_permission
 from core.csv_import import dataframe_to_excel_bytes, save_follower_overrides, save_monthly_follower_totals
 from core.db import db_df
 from core.i18n import tr
 from core.style import hero
 from screens._shared import filtered_results_ui
+from screens.paid_social import total_new_followers_editor
 
 
 def page_report(user: dict) -> None:
@@ -23,11 +25,12 @@ def page_report(user: dict) -> None:
         ),
         ["Followers total − followers paid", "Monthly manual correction", "Export CSV / Excel"],
     )
+    total_new_followers_editor(user)
     f = filtered_results_ui()
     if f.empty:
         st.info(tr("No final data yet, or the filters returned nothing.", "Пока нет финальных данных или фильтры ничего не нашли."))
         return
-    f = f.copy()
+    f = report_ad_names(f)
     f["match_type"] = f["meta_uploaded_by"].apply(
         lambda value: tr("Paid-only", "Только paid")
         if pd.isna(value) or value == ""
@@ -86,14 +89,14 @@ def page_report(user: dict) -> None:
         adjustment.caption(
             tr(
                 "Select the rows you need first. They will appear in a separate block above where you can enter the actual paid follower count. "
-                "Rows with warnings are selected automatically. Clear the manual field and save the row to return to the CSV value.",
+                "Rows with warnings are selected automatically. Clear the manual field and save the row to return to the Ads API value.",
                 "Сначала отметьте нужные строки. Они появятся в отдельном блоке сверху, где можно указать фактическое число paid-подписчиков. "
                 "Строки с предупреждением выбраны автоматически. "
-                "Чтобы вернуть значение из CSV, очистите ручное поле и сохраните строку.",
+                "Чтобы вернуть значение Ads API, очистите ручное поле и сохраните строку.",
             )
         )
         selection_cols = [
-            "Выбрать", "match_type", "account", "publication_date", "publication_id", "publication_link",
+            "Выбрать", "match_type", "account", "publication_date", "ad_name", "publication_id", "publication_link",
             "post_reach", "meta_followers", "pr_followers", "final_followers", "warning", "period_start", "period_end",
         ]
         # A stable positional index keeps data_editor checkbox edits attached to
@@ -113,11 +116,12 @@ def page_report(user: dict) -> None:
                 "match_type": tr("Row type", "Тип строки"),
                 "account": tr("Account", "Аккаунт"),
                 "publication_date": tr("Publication date", "Дата публикации"),
-                "publication_id": tr("Publication ID", "ID публикации"),
+                "ad_name": "Ads name",
+                "publication_id": None,
                 "publication_link": st.column_config.LinkColumn(tr("Link", "Ссылка")),
                 "post_reach": tr("Post reach", "Охват поста"),
                 "meta_followers": "Followers total",
-                "pr_followers": "Followers paid",
+                "pr_followers": "Followers paid — effective",
                 "final_followers": "Followers organic",
                 "warning": tr("Comment", "Комментарий"),
                 "period_start": None,
@@ -135,7 +139,7 @@ def page_report(user: dict) -> None:
                 selected_keys = ["account", "period_start", "period_end", "publication_id"]
                 selected_source = f.merge(selected_rows[selected_keys], on=selected_keys, how="inner")
                 selected_editor_cols = [
-                    "match_type", "account", "publication_date", "publication_id", "publication_link",
+                    "match_type", "account", "publication_date", "ad_name", "publication_id", "publication_link",
                     "post_reach", "meta_followers", "imported_pr_followers", "manual_pr_followers", "pr_followers",
                     "final_followers", "warning", "period_start", "period_end",
                 ]
@@ -148,16 +152,17 @@ def page_report(user: dict) -> None:
                         "account": tr("Account", "Аккаунт"),
                         "match_type": tr("Row type", "Тип строки"),
                         "publication_date": tr("Publication date", "Дата публикации"),
-                        "publication_id": tr("Publication ID", "ID публикации"),
+                        "ad_name": "Ads name",
+                        "publication_id": None,
                         "publication_link": st.column_config.LinkColumn(tr("Link", "Ссылка")),
                         "post_reach": tr("Post reach", "Охват поста"),
                         "meta_followers": "Followers total",
-                        "imported_pr_followers": "Followers paid — imported",
+                        "imported_pr_followers": "Followers paid — Ads API",
                         "manual_pr_followers": st.column_config.NumberColumn(
                             tr("Followers paid — manual", "Followers paid — вручную"), min_value=0, step=1, format="%d",
-                            help=tr("Empty means use the CSV value", "Пусто — использовать значение из CSV"),
+                            help=tr("Empty means use the Ads API value", "Пусто — использовать значение Ads API"),
                         ),
-                        "pr_followers": "Followers paid",
+                        "pr_followers": "Followers paid — effective",
                         "final_followers": "Followers organic",
                         "warning": tr("Comment", "Комментарий"),
                         "period_start": None,
@@ -178,11 +183,11 @@ def page_report(user: dict) -> None:
 
     st.markdown("### " + tr("Final Report", "Финальный отчет"))
     display_cols = [
-        "match_type", "account", "month", "publication_date", "publication_id", "publication_link",
-        "post_reach", "meta_followers", "pr_followers", "final_followers", "spend_usd", "cpf_usd",
+        "match_type", "account", "month", "publication_date", "ad_name", "publication_id", "publication_link",
+        "post_reach", "meta_followers", "imported_pr_followers", "manual_pr_followers", "pr_followers", "final_followers", "spend_usd", "cpf_usd",
         "meta_uploaded_by", "pr_uploaded_by", "override_updated_by", "updated_at",
     ]
-    final_report = f[display_cols]
+    final_report = f[display_cols].drop(columns=["publication_id"])
     st.dataframe(
         final_report,
         use_container_width=True,
@@ -193,10 +198,13 @@ def page_report(user: dict) -> None:
             "account": tr("Account", "Аккаунт"),
             "month": tr("Month", "Месяц"),
             "publication_date": tr("Publication date", "Дата публикации"),
-            "publication_id": tr("Publication ID", "ID публикации"),
+            "ad_name": "Ads name",
+            "publication_id": None,
             "post_reach": tr("Post reach", "Охват поста"),
             "meta_followers": "Followers total",
-            "pr_followers": "Followers paid",
+            "imported_pr_followers": "Followers paid — Ads API",
+            "manual_pr_followers": "Followers paid — manual",
+            "pr_followers": "Followers paid — effective",
             "final_followers": "Followers organic",
             "spend_usd": st.column_config.NumberColumn("Spend, USD", format="$%.2f"),
             "cpf_usd": st.column_config.NumberColumn("CPF, USD", format="$%.2f"),
