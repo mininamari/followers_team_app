@@ -219,7 +219,17 @@ unknown rather than being converted to zero.
 In Paid Social & Growth, select a region under **Test a region now**, choose
 **One day** (yesterday by default), **Date range** (up to 90 days), or **Reporting month**,
 then click **Check API and load region** (admin/manager). No file is needed. The API request is
-limited to campaigns with that region's `[r:…]` tag in all active ad accounts.
+uses two source types: shared cabinets are filtered by the region's `[r:…]` tag;
+dedicated regional cabinets are fetched in full without any campaign-name filter.
+Dedicated cabinets assigned to other regions are skipped. In Facebook Ads →
+Facebook Ad Accounts, choose an existing cabinet (or add its `act_…` ID), set its
+dedicated region and save. The team-confirmed exact label `Novakid Israel` is
+recognized as IL even before an explicit mapping is saved. Other country cabinets
+must be mapped explicitly. Only active cabinets registered in the application are
+queried; the preview lists the cabinets and scope before loading.
+Dedicated-cabinet mapping takes precedence over the creative's Instagram username,
+which may belong to a partnership creator. A completed full-month regional run
+requires coverage only of shared cabinets and that region's dedicated cabinets.
 Regions are selectable before the first sync. Future months are rejected; the
 current month is fetched from its first day through today (Europe/Istanbul).
 

@@ -102,6 +102,53 @@ class GrowthCalculationTests(unittest.TestCase):
 
 
 class GrowthDatabaseTests(unittest.TestCase):
+    def add_israel_cabinet(self):
+        with database.connect_db() as conn:
+            conn.execute("INSERT INTO fb_ad_accounts VALUES('act_il','Novakid Israel',NULL,1,'now')")
+            conn.execute("INSERT INTO fb_ad_accounts VALUES('act_fr','Paid France','novakid_france',1,'now')")
+            conn.execute("INSERT INTO fb_campaigns VALUES('c_il','act_il','Always on leads','OUTCOME','ACTIVE',NULL,'now')")
+            for ad_id, name, follows, spend in [('il_paid','Lead creative',5,20),('il_partner','Teacher Partnership',9,27)]:
+                conn.execute("INSERT INTO fb_ads(ad_id,campaign_id,name,updated_at) VALUES(?,'c_il',?,'now')", (ad_id,name))
+                conn.execute("INSERT INTO fb_insights VALUES(?,'2026-10-03','2026-10-03',?,100,80,10,?)", (ad_id,spend,follows))
+            conn.execute("INSERT INTO fb_creatives(creative_id,ad_id,instagram_user_id,updated_at) VALUES('creator','il_partner','ig_creator','now')")
+            conn.execute("INSERT INTO fb_instagram_accounts VALUES('act_il','ig_creator','teacher_partner','now')")
+
+    @patch.object(region_sync, "is_configured", return_value=True)
+    @patch.object(region_sync, "today_istanbul", return_value=date(2026,11,30))
+    @patch.object(region_sync, "sync_ad_account", return_value=sync.SyncResult(account_id="x"))
+    def test_israel_loads_dedicated_cabinet_without_tag_and_skips_france(self, load, *_):
+        self.add_israel_cabinet()
+        result = region_sync.sync_growth_region("2026-10", "novakid_israel", {"username":"u","role":"manager"},
+                                               since=date(2026,10,3), until=date(2026,10,3))
+        self.assertTrue(result["ok"])
+        calls = {c.args[0]: c.kwargs for c in load.call_args_list}
+        self.assertEqual(set(calls), {"act_1","act_il"})
+        self.assertEqual(calls["act_1"]["region_code"], "il")
+        self.assertIsNone(calls["act_il"]["region_code"])
+
+    def test_untagged_israel_paid_and_partner_survive_preview_and_monthly_coverage(self):
+        self.add_israel_cabinet()
+        summary, ads = region_sync.region_preview("novakid_israel", "il", "2026-10-03", "2026-10-03")
+        self.assertEqual(set(ads.ad_id), {"il_paid","il_partner"})
+        self.assertEqual(set(ads.instagram_username), {"novakid_israel"})
+        self.assertEqual(summary.set_index("category").loc["paid_social","followers"], 5)
+        self.assertEqual(summary.set_index("category").loc["partnership","followers"], 9)
+        with database.connect_db() as conn:
+            for cabinet, scope in [("act_1","il"),("act_il","")]:
+                conn.execute("INSERT INTO fb_period_totals VALUES(?,?,'2026-10-01','2026-10-31',0,0,0,0,0,'USD','now')", (cabinet,scope))
+        report, _ = growth_report("2026-10")
+        row = report[report.account=='novakid_israel'].iloc[0]
+        self.assertEqual(row.paid_social_api_followers, 5)
+        self.assertEqual(row.paid_social_api_spend, 20)
+
+    def test_account_region_can_be_saved_and_reloaded(self):
+        from screens.facebook_ads import _save_ad_account
+        from core.ad_accounts import account_profile
+        _save_ad_account('act_fr', 'Paid France', True, 'novakid_france')
+        row = db.db_df("SELECT * FROM fb_ad_accounts WHERE account_id='act_fr'").iloc[0]
+        self.assertEqual(account_profile(row.novakid_account, row.label), 'novakid_france')
+        self.assertNotIn('act_fr', {a['account_id'] for a in region_sync.region_sources('novakid_israel')})
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
