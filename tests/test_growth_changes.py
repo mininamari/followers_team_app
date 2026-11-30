@@ -11,12 +11,21 @@ import pandas as pd
 from core import db, database
 from core.ads_reporting import enrich_ads, ads_totals, report_ad_names
 from core.growth import INPUT_COLUMNS, calculate_growth, growth_totals, reference_rows, save_growth_inputs, growth_report
-from integrations.ad_naming import is_ba_campaign, publication_candidates
+from integrations.ad_naming import is_ba_campaign, publication_candidates, growth_channel, is_partnership_ad
+from integrations import growth_region_sync as region_sync
 from integrations.ads_paid_followers import resolve_paid_rows
 from integrations import facebook_ads_client as client, facebook_ads_sync as sync, scheduled_ads_sync as worker
 
 
 class GrowthCalculationTests(unittest.TestCase):
+    def test_partnership_comes_from_ad_name_and_budgets_do_not_overlap(self):
+        self.assertTrue(is_partnership_ad("video_PARTNERSHIP_teacher"))
+        self.assertFalse(is_partnership_ad(None))
+        self.assertEqual(growth_channel("[r:de] partnership campaign", "plain"), "paid_social")
+        self.assertEqual(growth_channel("[r:de]", "video_Partnership"), "partnership")
+        self.assertEqual(growth_channel("[c:smm]", "partnership"), "smm")
+        self.assertEqual(growth_channel("[c:smm][a:ba_reels]", "partnership"), "ba")
+
     def test_prefixed_id_keeps_exact_name_first_and_matches_numeric_post(self):
         self.assertEqual(publication_candidates("ukteacher_1903039303", "22"), ["ukteacher_1903039303", "1903039303", "22"])
         rows, unresolved = resolve_paid_rows([{"ad_name": "ukteacher_1903039303", "followers": 4, "spend": 8}], {"1903039303": {"novakid_de"}}, {}, {"novakid_de"})
@@ -120,6 +129,72 @@ class GrowthDatabaseTests(unittest.TestCase):
             db.ensure_growth_schema(conn)
             db.ensure_growth_schema(conn)
             self.assertIn("created_time", db._table_columns(conn, "fb_ads"))
+
+    def test_regional_sync_enables_paid_social_excluding_partnership_and_keeps_manual(self):
+        with database.connect_db() as conn:
+            conn.execute("UPDATE fb_campaigns SET name='[r:de][c:performance]'")
+            conn.execute("UPDATE fb_ads SET name='video_PARTNERSHIP' WHERE ad_id='a2'")
+            conn.execute("INSERT INTO fb_period_totals VALUES('act_1','de','2026-10-01','2026-10-31',100,200,100,20,10,'USD','now')")
+        result, _ = growth_report("2026-10")
+        row = result[result.account == "novakid_de"].iloc[0]
+        self.assertEqual(row.paid_social_api_followers, 5)
+        self.assertEqual(row.paid_social_spend, 30)
+        self.assertEqual(row.smm_followers, 0)
+        self.assertEqual(row.ba_followers, 0)
+        save_growth_inputs(pd.DataFrame([dict(account="novakid_de", month="2026-10", paid_social_followers=12)]), {"role":"manager", "username":"u"})
+        result, _ = growth_report("2026-10")
+        row = result[result.account == "novakid_de"].iloc[0]
+        self.assertEqual(row.paid_social_followers, 12)
+        self.assertEqual(row.paid_social_api_followers, 5)
+        summary, detail = region_sync.region_preview("novakid_de", "de", "2026-10-01", "2026-10-31")
+        self.assertEqual(summary.set_index("category").loc["partnership", "followers"], 5)
+        self.assertEqual(len(detail), 2)
+
+    @patch.object(region_sync, "is_configured", return_value=True)
+    @patch.object(region_sync, "today_istanbul", return_value=date(2026, 10, 15))
+    @patch.object(region_sync, "sync_ad_account", return_value=sync.SyncResult(account_id="act_1"))
+    def test_manual_region_load_is_scoped_and_clamps_current_month(self, load, *_):
+        result = region_sync.sync_growth_region("2026-10", "novakid_de", {"username":"u", "role":"manager"})
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["until"], "2026-10-15")
+        load.assert_called_once_with("act_1", date(2026,10,1), date(2026,10,15), triggered_by="u", region_code="de", profile_name="novakid_de")
+        result, _ = growth_report("2026-10")
+        self.assertTrue(result.paid_social_api_followers.isna().all())
+
+    @patch.object(region_sync, "is_configured", return_value=True)
+    @patch.object(region_sync, "today_istanbul", return_value=date(2026, 11, 30))
+    @patch.object(region_sync, "sync_ad_account", side_effect=[sync.SyncResult(account_id="act_1"), sync.SyncResult(account_id="act_2", status="error", message="failed")])
+    def test_failed_region_account_does_not_produce_success_preview(self, load, *_):
+        with database.connect_db() as conn:
+            conn.execute("INSERT INTO fb_ad_accounts VALUES('act_2','Other',NULL,1,'now')")
+        result = region_sync.sync_growth_region("2026-10", "novakid_de", {"username":"u", "role":"manager"})
+        self.assertFalse(result["ok"])
+        self.assertIn("failed", result["messages"][-1])
+
+    @patch.object(region_sync, "today_istanbul", return_value=date(2026, 11, 30))
+    @patch.object(region_sync, "sync_ad_account")
+    def test_region_sync_rejects_viewer_and_future_before_api(self, load, _today):
+        with self.assertRaises(PermissionError):
+            region_sync.sync_growth_region("2026-10", "novakid_de", {"username":"u", "role":"viewer"})
+        with self.assertRaises(ValueError):
+            region_sync.sync_growth_region("2026-12", "novakid_de", {"username":"u", "role":"manager"})
+        load.assert_not_called()
+
+    @patch.object(region_sync, "is_configured", return_value=True)
+    @patch.object(region_sync, "today_istanbul", return_value=date(2026, 11, 30))
+    @patch.object(region_sync, "sync_ad_account", return_value=sync.SyncResult(account_id="act_1"))
+    def test_api_test_accepts_one_day_and_rejects_invalid_ranges(self, load, *_):
+        user = {"username":"u", "role":"manager"}
+        day = date(2026, 11, 29)
+        result = region_sync.sync_growth_region("2026-11", "novakid_de", user, since=day, until=day)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["since"], "2026-11-29")
+        self.assertEqual(result["until"], "2026-11-29")
+        self.assertEqual(load.call_args.args, ("act_1", day, day))
+        for start, end in [(day, date(2026,11,28)), (day, date(2026,12,1)), (date(2026,1,1), day)]:
+            with self.subTest(start=start, end=end), self.assertRaises(ValueError):
+                region_sync.sync_growth_region("2026-11", "novakid_de", user, since=start, until=end)
+        self.assertEqual(load.call_count, 1)
 
     def test_shared_post_cpf_uses_combined_spend_and_matching_period_only(self):
         from screens.facebook_ads import _ads_overview_df

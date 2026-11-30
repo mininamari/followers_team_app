@@ -192,8 +192,12 @@ or Dashboard's existing calculations and does not mean net follows after unfollo
 
 Paid Social & Growth provides a monthly regional table with SMM, BA, Paid Social,
 Organic, Mix, spend, CPF and percentage shares. SMM uses `[c:smm]` campaigns without
-`a:ba`; BA uses the `a:ba` tag. API values require a completed full-calendar-month
-sync; saved inputs take precedence. Organic uses Reports for the exact full month.
+`a:ba`; BA uses the `a:ba` tag. Among the remaining ads, names containing
+`partnership` (case-insensitive, checked in the **ad name**, not campaign name)
+are excluded from Paid Social. Each ad belongs to one budget category, so SMM and
+BA are not counted again in Paid Social. API values require a completed full-calendar-month
+sync of all regions or the relevant region across every active ad account;
+saved inputs take precedence. Organic uses Reports for the exact full month.
 Unknown values stay blank, including derived totals when a required component is
 missing. Zero is entered explicitly. A negative Mix is shown for reconciliation.
 
@@ -205,12 +209,27 @@ Unknown profile mappings such as TR2 remain explicit regional labels. For source
 rows with a known account total, blank follower categories become zero, matching
 the verified subtraction formulas in the source sheet; missing spend stays unknown.
 
-**Methodology pending:** the separate methodology Google Sheet returned access
-403. Automatic classification of other campaigns as “Paid Social without
-partnership” is intentionally not inferred; use its separate monthly inputs until
-that rule is confirmed. The imported table's Mix formula is
+The partnership exclusion rule was confirmed by the team: `partnership` appears
+in the ad name. The imported table's Mix formula is
 `total − SMM − BA − Paid Social − Organic`. For new/manual inputs, blanks stay
 unknown rather than being converted to zero.
+
+### Load a region on demand
+
+In Paid Social & Growth, select a region under **Test a region now**, choose
+**One day** (yesterday by default), **Date range** (up to 90 days), or **Reporting month**,
+then click **Check API and load region** (admin/manager). No file is needed. The API request is
+limited to campaigns with that region's `[r:…]` tag in all active ad accounts.
+Regions are selectable before the first sync. Future months are rejected; the
+current month is fetched from its first day through today (Europe/Istanbul).
+
+The preview shows the exact dates, API spend/follows/CPF by category, and each ad's
+name, category and partnership flag. Current-month results are provisional. Full
+month regional snapshots also feed the monthly table, while manual/imported
+values retain priority; the automatic-values expander always shows the API data.
+No Meta post upload is needed for the Ads preview. Reports' post attribution still
+uses its existing upload/recalculation flow. Failed/skipped accounts are reported
+without displaying a successful preview. Existing sync cooldowns still apply.
 
 ## Weekly and monthly automatic Ads refresh
 
