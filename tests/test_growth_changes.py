@@ -28,6 +28,8 @@ class GrowthCalculationTests(unittest.TestCase):
 
     def test_prefixed_id_keeps_exact_name_first_and_matches_numeric_post(self):
         self.assertEqual(publication_candidates("ukteacher_1903039303", "22"), ["ukteacher_1903039303", "1903039303", "22"])
+        self.assertEqual(publication_candidates("1903039303_ukteacher", "22"), ["1903039303_ukteacher", "1903039303", "22"])
+        self.assertEqual(publication_candidates("111_promo_222", None), ["111_promo_222", "222", "111"])
         rows, unresolved = resolve_paid_rows([{"ad_name": "ukteacher_1903039303", "followers": 4, "spend": 8}], {"1903039303": {"novakid_de"}}, {}, {"novakid_de"})
         self.assertEqual(rows[("novakid_de", "1903039303")]["followers"], 4)
         self.assertFalse(unresolved)
