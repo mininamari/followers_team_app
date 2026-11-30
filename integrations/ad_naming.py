@@ -45,10 +45,16 @@ def profile_from_ad_names(*names: object) -> str | None:
 
 
 def publication_candidates(name: object, media_id: object = None) -> list[str]:
-    """Keep exact names first; allow an explicit trailing _<publication ID>."""
+    """Keep exact names first; allow an explicit trailing _<ID> or leading <ID>_."""
     text = str(name or "").strip()
     suffix = re.fullmatch(r".+_(\d+)", text)
-    values = [text, suffix.group(1) if suffix else "", str(media_id or "").strip()]
+    prefix = re.fullmatch(r"(\d+)_.+", text)
+    values = [
+        text,
+        suffix.group(1) if suffix else "",
+        prefix.group(1) if prefix else "",
+        str(media_id or "").strip(),
+    ]
     return list(dict.fromkeys(value for value in values if value))
 
 
