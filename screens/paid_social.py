@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -9,9 +9,65 @@ import streamlit as st
 from core.auth import has_permission
 from core.csv_import import dataframe_to_excel_bytes
 from core.db import db_df
-from core.growth import INPUT_COLUMNS, REGIONS, growth_report, growth_totals, reference_rows, save_growth_inputs
+from core.growth import INPUT_COLUMNS, REGIONS, growth_report, growth_totals, reference_rows, save_growth_inputs, month_bounds
 from core.i18n import tr
 from core.style import hero
+from integrations.growth_region_sync import region_options, region_preview, sync_growth_region, today_istanbul
+
+
+def manual_region_sync(user: dict, month: str) -> None:
+    if not has_permission(user, "manage_fb_ads"):
+        return
+    st.markdown("### " + tr("Test a region now", "Проверить регион сейчас"))
+    options = region_options()
+    profile = st.selectbox(tr("Region to load", "Регион для загрузки"), sorted(options),
+                           format_func=lambda p: f"{options[p].upper()} · @{p}", key="growth_sync_region")
+    today = today_istanbul()
+    yesterday = today - timedelta(days=1)
+    mode = st.radio(tr("API test period", "Период проверки API"), ["day", "range", "month"],
+                    format_func=lambda v: {"day": tr("One day", "Один день"), "range": tr("Date range", "Период"),
+                                           "month": tr("Reporting month", "Отчётный месяц")}[v],
+                    horizontal=True, key="growth_sync_period_mode")
+    if mode == "day":
+        since = until = st.date_input(tr("Day to check", "День для проверки"), value=yesterday, max_value=today, key="growth_sync_day")
+    elif mode == "range":
+        left, right = st.columns(2)
+        since = left.date_input(tr("From", "С"), value=yesterday, max_value=today, key="growth_test_since")
+        until = right.date_input(tr("To", "По"), value=yesterday, max_value=today, key="growth_test_until")
+    else:
+        since, until = month_bounds(month)
+        until = min(until, today)
+    st.caption(tr(
+        f"Direct Meta API request for {since} – {until}, for this region across active ad accounts. No file upload needed. Today's data may still change. The preview shows each ad's category and partnership flag.",
+        f"Прямой запрос к Meta API за {since} – {until}, по выбранному региону из активных рекламных кабинетов. Файл не нужен. Данные за сегодня ещё могут меняться. В предпросмотре будут категории каждого объявления и метка partnership."
+    ))
+    if st.button(tr("Check API and load region", "Проверить API и загрузить регион"), type="primary", key="growth_sync_now"):
+        st.session_state.pop("growth_sync_preview", None)
+        try:
+            with st.spinner(tr("Loading region from Meta…", "Загружаю регион из Meta…")):
+                result = sync_growth_region(month, profile, user, since=since, until=until)
+            if result["ok"]:
+                st.session_state["growth_sync_preview"] = result
+                st.success(tr("Meta API connection succeeded. Region loaded; check the breakdown below.", "Соединение с Meta API успешно. Регион загружен; распределение показано ниже."))
+            else:
+                st.error(tr("Region sync did not finish. Retry after resolving the error.", "Загрузка региона не завершена. Повторите после устранения ошибки."))
+            for message in result["messages"]:
+                st.caption(message)
+        except (ValueError, PermissionError) as exc:
+            st.error(str(exc))
+    preview = st.session_state.get("growth_sync_preview")
+    if (preview and preview["month"] == month and preview["profile"] == profile
+            and preview["since"] == since.isoformat() and preview["until"] == until.isoformat()):
+        st.caption(f"@{profile} · {preview['since']} — {preview['until']}")
+        st.info(tr("API preview for these dates only, not a replacement for monthly totals or manual inputs. Partnership rows outside SMM/BA are excluded from Paid Social.",
+                   "Предпросмотр API только за указанные даты — он не заменяет месячные итоги и ручные значения. Partnership вне SMM/BA исключены из Paid Social."))
+        summary, ads = region_preview(profile, preview["region_code"], preview["since"], preview["until"])
+        st.dataframe(summary, hide_index=True, use_container_width=True)
+        if ads.empty:
+            st.info(tr("No ads found for this region and period.", "За этот период в регионе нет объявлений."))
+        else:
+            st.dataframe(ads[["ad_id", "campaign_name", "ad_name", "category", "partnership", "followers", "spend", "cpf"]],
+                         hide_index=True, use_container_width=True)
 
 
 def total_new_followers_editor(user: dict, accounts=None, months=None) -> None:
@@ -47,11 +103,12 @@ def page_paid_social(user: dict) -> None:
         return
     hero("Paid Social & Growth", tr("Monthly growth by region and budget", "Рост по месяцам, регионам и бюджетам"), ["SMM", "BA", "Paid Social", "Organic", "Mix"])
     st.caption(tr(
-        "SMM = [c:smm] campaigns excluding a:ba; BA = a:ba campaigns. Paid Social without partnership is entered separately until its methodology is confirmed. Mix = total − SMM − BA − Paid Social − Organic. Blanks are unknown, not zero. Historical spend derived from rounded CPF is approximate.",
-        "SMM = кампании [c:smm] без a:ba; BA = кампании a:ba. Paid Social без partnership заполняется отдельно до подтверждения методологии. Mix = total − SMM − BA − Paid Social − Organic. Пусто означает нет данных, а не ноль. Исторические расходы, восстановленные из округлённого CPF, приблизительные."
+        "SMM = [c:smm] campaigns excluding a:ba; BA = a:ba campaigns. Other ads without partnership in the ad name (case-insensitive) enter Paid Social. Mix = total − SMM − BA − Paid Social − Organic. Blanks are unknown, not zero. Historical spend derived from rounded CPF is approximate.",
+        "SMM = кампании [c:smm] без a:ba; BA = кампании a:ba. Остальные объявления без partnership в названии ad попадают в Paid Social, регистр не важен. Mix = total − SMM − BA − Paid Social − Organic. Пусто означает нет данных, а не ноль. Исторические расходы, восстановленные из округлённого CPF, приблизительные."
     ))
-    month_date = st.date_input(tr("Reporting month", "Отчётный месяц"), value=date.today().replace(day=1))
+    month_date = st.date_input(tr("Reporting month", "Отчётный месяц"), value=today_istanbul().replace(day=1))
     month = month_date.strftime("%Y-%m")
+    manual_region_sync(user, month)
     result, saved = growth_report(month)
     selected = st.multiselect(tr("Regions", "Регионы"), result["account"].tolist())
     shown = result[result["account"].isin(selected)] if selected else result
@@ -67,13 +124,13 @@ def page_paid_social(user: dict) -> None:
     st.dataframe(final, hide_index=True, use_container_width=True, column_config=config)
     st.download_button("CSV", final.to_csv(index=False).encode("utf-8-sig"), "paid_social_growth.csv", "text/csv")
     st.download_button("Excel", dataframe_to_excel_bytes(final), "paid_social_growth.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-    with st.expander(tr("Automatic SMM / BA values", "Автоматические значения SMM / BA")):
-        st.dataframe(shown[["account", "smm_api_followers", "smm_api_spend", "ba_api_followers", "ba_api_spend"]], hide_index=True)
-        st.caption(tr("Full calendar-month Ads sync is required. Imported/manual values take precedence.", "Нужна синхронизация Ads за полный календарный месяц. Импортированные и ручные значения имеют приоритет."))
+    with st.expander(tr("Automatic SMM / BA / Paid Social values", "Автоматические значения SMM / BA / Paid Social")):
+        st.dataframe(shown[["account", "smm_api_followers", "smm_api_spend", "ba_api_followers", "ba_api_spend", "paid_social_api_followers", "paid_social_api_spend"]], hide_index=True)
+        st.caption(tr("Full calendar-month Ads sync is required, for all regions or this region. Imported/manual values take precedence.", "Нужна синхронизация Ads за полный календарный месяц: всех регионов или выбранного региона. Импортированные и ручные значения имеют приоритет."))
     if has_permission(user, "edit_reports"):
         with st.expander(tr("Monthly inputs and corrections", "Месячные данные и корректировки")):
             inputs = pd.DataFrame({"account": result["account"], "month": month}).merge(saved.drop(columns="month"), on="account", how="left")
-            st.caption(tr("Blank SMM/BA uses API; blank Organic uses Reports. Enter zero explicitly when a channel has no follows.", "Пустые SMM/BA берутся из API, Organic — из Reports. Если у канала нет подписок, укажите ноль явно."))
+            st.caption(tr("Blank SMM/BA/Paid Social uses API; blank Organic uses Reports. Enter zero explicitly when a channel has no follows.", "Пустые SMM/BA/Paid Social берутся из API, Organic — из Reports. Если у канала нет подписок, укажите ноль явно."))
             edited = st.data_editor(inputs[["account", "month", *INPUT_COLUMNS]], hide_index=True, use_container_width=True,
                 disabled=["account", "month"], column_config={col: st.column_config.NumberColumn(col, min_value=0, step=1 if "followers" in col else 0.01) for col in INPUT_COLUMNS}, key="growth_editor")
             if st.button(tr("Save monthly inputs", "Сохранить месячные данные")):

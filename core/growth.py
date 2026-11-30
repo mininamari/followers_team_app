@@ -10,7 +10,7 @@ from core.auth import require_permission
 from core.config import now_utc
 from core.database import connect_db
 from core.db import db_df
-from integrations.ad_naming import is_ba_campaign
+from integrations.ad_naming import growth_channel
 
 REGIONS = {
     "AE/ARAB/SA": "novakid_mena", "CZ/SK": "novakid_czech", "DE": "novakid_de",
@@ -99,7 +99,7 @@ def reference_rows(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def growth_report(month: str) -> tuple[pd.DataFrame, pd.DataFrame]:
-    from screens.facebook_ads import _ads_overview_df
+    from screens.facebook_ads import _ads_overview_df, _instagram_profile_options, PROFILE_REGION_DEFAULTS
     start, end = month_bounds(month)
     ids = db_df("SELECT account_id FROM fb_ad_accounts WHERE is_active=1")["account_id"].tolist()
     ads = _ads_overview_df(ids, start, end)
@@ -108,8 +108,11 @@ def growth_report(month: str) -> tuple[pd.DataFrame, pd.DataFrame]:
     if not ads.empty:
         accounts |= set(ads["instagram_username"].dropna())
     # Only a sync covering the entire calendar month supports full-month API totals.
-    covered = bool(ids) and all(not db_df("""SELECT 1 FROM fb_period_totals WHERE account_id=? AND region_code=''
-        AND period_start=? AND period_end=? LIMIT 1""", [a, start.isoformat(), end.isoformat()]).empty for a in ids)
+    scopes = {**PROFILE_REGION_DEFAULTS, **_instagram_profile_options(ids)}
+    snapshots = db_df("SELECT account_id,region_code FROM fb_period_totals WHERE period_start=? AND period_end=?",
+                      [start.isoformat(), end.isoformat()])
+    coverage = set(zip(snapshots["account_id"], snapshots["region_code"]))
+    accounts |= {profile for profile, region in scopes.items() if any((a, region) in coverage for a in ids)}
     organic = db_df("""SELECT account, SUM(final_followers) AS followers FROM final_results
         WHERE period_start=? AND period_end=? GROUP BY account""", [start.isoformat(), end.isoformat()])
     organic_map = dict(zip(organic["account"], organic["followers"]))
@@ -122,14 +125,16 @@ def growth_report(month: str) -> tuple[pd.DataFrame, pd.DataFrame]:
         row = {"account": account, "month": month}
         saved = by_account.get(account, {})
         account_ads = ads[ads["instagram_username"] == account] if not ads.empty else ads
-        for prefix in ("smm", "ba"):
+        covered = bool(ids) and all((a, "") in coverage or (a, scopes.get(account)) in coverage for a in ids)
+        if not account_ads.empty:
+            account_ads = account_ads.copy()
+            account_ads["growth_channel"] = account_ads.apply(lambda r: growth_channel(r["campaign_name"], r["ad_name"]), axis=1)
+        for prefix in ("smm", "ba", "paid_social"):
             auto_followers = auto_spend = None
             if covered:
                 subset = account_ads
                 if not subset.empty:
-                    ba = subset["campaign_name"].map(is_ba_campaign)
-                    smm = subset["campaign_name"].fillna("").str.contains(r"\[c:smm\]", case=False, regex=True)
-                    subset = subset[ba if prefix == "ba" else (smm & ~ba)]
+                    subset = subset[subset["growth_channel"] == prefix]
                 auto_followers = float(subset["followers"].sum()) if not subset.empty else 0
                 auto_spend = float(subset["spend"].sum()) if not subset.empty else 0
             row[prefix + "_api_followers"] = auto_followers
@@ -137,7 +142,7 @@ def growth_report(month: str) -> tuple[pd.DataFrame, pd.DataFrame]:
             for suffix, auto in (("followers", auto_followers), ("spend", auto_spend)):
                 manual = saved.get(prefix + "_" + suffix)
                 row[prefix + "_" + suffix] = manual if pd.notna(manual) else auto
-        for col in ("total_new_followers", "paid_social_followers", "paid_social_spend", "influencer_spend"):
+        for col in ("total_new_followers", "influencer_spend"):
             row[col] = saved.get(col)
         manual_organic = saved.get("organic_followers")
         row["organic_followers"] = manual_organic if pd.notna(manual_organic) else organic_map.get(account)
