@@ -7,6 +7,7 @@ import streamlit as st
 
 from core.ads_reporting import enrich_ads, ads_totals
 from core.auth import has_permission
+from core.ad_accounts import account_profile
 from core.config import now_utc
 from core.database import connect_db
 from core.db import db_df
@@ -79,17 +80,18 @@ def _instagram_profile_options(account_ids: list[str]) -> dict[str, str]:
     return dict(sorted(profiles.items()))
 
 
-def _save_ad_account(account_id: str, label: str, is_active: bool) -> None:
+def _save_ad_account(account_id: str, label: str, is_active: bool, novakid_account: str | None = None) -> None:
     with connect_db() as conn:
         conn.execute(
             """
             INSERT INTO fb_ad_accounts(account_id, label, novakid_account, is_active, created_at)
-            VALUES(?,?,NULL,?,?)
+            VALUES(?,?,?,?,?)
             ON CONFLICT(account_id) DO UPDATE SET
                 label=excluded.label,
+                novakid_account=excluded.novakid_account,
                 is_active=excluded.is_active
             """,
-            (account_id, label, int(is_active), now_utc()),
+            (account_id, label, novakid_account, int(is_active), now_utc()),
         )
         conn.commit()
 
@@ -113,6 +115,7 @@ def _ads_overview_df(
     query = f"""
         SELECT
             c.account_id,
+            aa.label AS ad_account_label, aa.novakid_account AS mapped_profile,
             c.campaign_id,
             c.name AS campaign_name,
             c.objective,
@@ -139,6 +142,7 @@ def _ads_overview_df(
                 ELSE NULL
             END AS cpf
         FROM fb_campaigns c
+        LEFT JOIN fb_ad_accounts aa ON aa.account_id=c.account_id
         JOIN fb_ads a ON a.campaign_id = c.campaign_id
         LEFT JOIN fb_creatives cr ON cr.creative_id = (SELECT cc.creative_id FROM fb_creatives cc WHERE cc.ad_id=a.ad_id ORDER BY cc.updated_at DESC, cc.creative_id DESC LIMIT 1)
         LEFT JOIN fb_instagram_accounts ia
@@ -150,6 +154,7 @@ def _ads_overview_df(
           AND i.date_stop <= ?
         GROUP BY
             c.account_id,
+            aa.label, aa.novakid_account,
             c.campaign_id,
             c.name,
             c.objective,
@@ -172,6 +177,9 @@ def _ads_overview_df(
         return result
 
     def resolve_profile(row: pd.Series) -> str | None:
+        dedicated = account_profile(row.get("mapped_profile"), row.get("ad_account_label"))
+        if dedicated:
+            return dedicated
         api_username = row.get("instagram_username")
         if pd.notna(api_username) and str(api_username).strip():
             return str(api_username).strip().lstrip("@").lower()
@@ -296,10 +304,16 @@ def page_facebook_ads(user: dict) -> None:
             accounts_df = db_df("SELECT * FROM fb_ad_accounts ORDER BY label")
             if not accounts_df.empty:
                 st.dataframe(
-                    accounts_df[["account_id", "label", "is_active", "created_at"]],
+                    accounts_df[["account_id", "label", "novakid_account", "is_active", "created_at"]],
                     use_container_width=True,
                     hide_index=True,
                 )
+            labels = dict(zip(accounts_df["account_id"], accounts_df["label"]))
+            edit_id = st.selectbox(tr("Configure cabinet", "Настроить кабинет"), [None, *labels],
+                                  format_func=lambda v: f"{labels[v] or v} · {v}" if v else tr("Add cabinet", "Добавить кабинет"))
+            existing = accounts_df[accounts_df["account_id"] == edit_id].iloc[0].to_dict() if edit_id else {}
+            existing_profile = account_profile(existing.get("novakid_account"), existing.get("label"))
+            profile_choices = [None, *sorted(set(PROFILE_REGION_DEFAULTS) | ({existing_profile} if existing_profile else set()))]
             with st.form("fb_account_mapping"):
                 st.caption(
                     tr(
@@ -307,15 +321,20 @@ def page_facebook_ads(user: dict) -> None:
                         "Добавьте рекламный кабинет Meta один раз. Объявления всех Instagram-аккаунтов внутри него синхронизируются вместе.",
                     )
                 )
-                account_id = st.text_input(tr("Ad account ID", "ID рекламного аккаунта"), placeholder="act_1234567890")
-                label = st.text_input(tr("Label", "Название"), placeholder=tr("Main Meta ad account", "Основной кабинет Meta"))
-                is_active = st.checkbox(tr("Active", "Активен"), value=True)
+                account_id = st.text_input(tr("Ad account ID", "ID рекламного аккаунта"), value=edit_id or "", placeholder="act_1234567890")
+                label = st.text_input(tr("Label", "Название"), value=existing.get("label") or "", placeholder=tr("Main Meta ad account", "Основной кабинет Meta"))
+                mapped_profile = st.selectbox(tr("Dedicated region (Paid Social cabinet)", "Регион отдельного кабинета (Paid Social)"),
+                    profile_choices, index=profile_choices.index(existing_profile),
+                    format_func=lambda p: f"@{p}" if p else tr("Shared cabinet — campaign tags", "Общий кабинет — по меткам кампаний"))
+                st.caption(tr("A dedicated cabinet is loaded in full for its region, even without campaign tags. Novakid Israel is recognized as IL by its exact label.",
+                              "Отдельный кабинет загружается целиком для своего региона, даже без меток кампаний. Novakid Israel распознаётся как IL по точному названию."))
+                is_active = st.checkbox(tr("Active", "Активен"), value=bool(existing.get("is_active", True)))
                 submitted = st.form_submit_button(tr("Save", "Сохранить"), use_container_width=True)
             if submitted:
                 if not account_id.strip().startswith("act_"):
                     st.error(tr("Ad account ID must start with act_.", "ID рекламного аккаунта должен начинаться с act_."))
                 else:
-                    _save_ad_account(account_id.strip(), label.strip(), is_active)
+                    _save_ad_account(account_id.strip(), label.strip(), is_active, mapped_profile)
                     st.success(tr("Saved.", "Сохранено."))
                     st.rerun()
 
@@ -375,6 +394,9 @@ def page_facebook_ads(user: dict) -> None:
     if can_manage:
         st.markdown("### " + tr("Sync", "Синхронизация"))
         for _, row in accounts_df.iterrows():
+            dedicated_profile = account_profile(row.get("novakid_account"), row.get("label"))
+            if selected_instagram_profile and dedicated_profile and dedicated_profile != selected_instagram_profile:
+                continue
             col1, col2 = st.columns([3, 1])
             last_sync = last_sync_for_account(row["account_id"])
             status_text = (
@@ -396,7 +418,7 @@ def page_facebook_ads(user: dict) -> None:
                 st.error(sync_validation_error)
             elif sync_clicked:
                 with st.spinner(tr("Syncing...", "Синхронизация...")):
-                    selected_region_code = instagram_profile_regions.get(selected_instagram_profile)
+                    selected_region_code = None if dedicated_profile else instagram_profile_regions.get(selected_instagram_profile)
                     result = sync_ad_account(
                         row["account_id"],
                         since,

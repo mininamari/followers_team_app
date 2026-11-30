@@ -7,6 +7,7 @@ from datetime import date
 import pandas as pd
 
 from core.auth import require_permission
+from core.ad_accounts import account_profile, applicable_accounts
 from core.config import now_utc
 from core.database import connect_db
 from core.db import db_df
@@ -101,10 +102,12 @@ def reference_rows(frame: pd.DataFrame) -> pd.DataFrame:
 def growth_report(month: str) -> tuple[pd.DataFrame, pd.DataFrame]:
     from screens.facebook_ads import _ads_overview_df, _instagram_profile_options, PROFILE_REGION_DEFAULTS
     start, end = month_bounds(month)
-    ids = db_df("SELECT account_id FROM fb_ad_accounts WHERE is_active=1")["account_id"].tolist()
+    cabinets = db_df("SELECT * FROM fb_ad_accounts WHERE is_active=1").to_dict("records")
+    ids = [a["account_id"] for a in cabinets]
     ads = _ads_overview_df(ids, start, end)
     inputs = db_df("SELECT * FROM growth_monthly_inputs WHERE month=?", [month])
     accounts = set(inputs["account"])
+    accounts |= {p for a in cabinets if (p := account_profile(a.get("novakid_account"), a.get("label")))}
     if not ads.empty:
         accounts |= set(ads["instagram_username"].dropna())
     # Only a sync covering the entire calendar month supports full-month API totals.
@@ -125,7 +128,12 @@ def growth_report(month: str) -> tuple[pd.DataFrame, pd.DataFrame]:
         row = {"account": account, "month": month}
         saved = by_account.get(account, {})
         account_ads = ads[ads["instagram_username"] == account] if not ads.empty else ads
-        covered = bool(ids) and all((a, "") in coverage or (a, scopes.get(account)) in coverage for a in ids)
+        relevant = applicable_accounts(cabinets, account)
+        covered = bool(relevant) and all(
+            (a["account_id"], "") in coverage or
+            (not account_profile(a.get("novakid_account"), a.get("label")) and
+             (a["account_id"], scopes.get(account)) in coverage)
+            for a in relevant)
         if not account_ads.empty:
             account_ads = account_ads.copy()
             account_ads["growth_channel"] = account_ads.apply(lambda r: growth_channel(r["campaign_name"], r["ad_name"]), axis=1)

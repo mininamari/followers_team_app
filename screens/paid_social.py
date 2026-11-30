@@ -12,7 +12,8 @@ from core.db import db_df
 from core.growth import INPUT_COLUMNS, REGIONS, growth_report, growth_totals, reference_rows, save_growth_inputs, month_bounds
 from core.i18n import tr
 from core.style import hero
-from integrations.growth_region_sync import region_options, region_preview, sync_growth_region, today_istanbul
+from integrations.growth_region_sync import region_options, region_preview, region_sources, sync_growth_region, today_istanbul
+from core.ad_accounts import account_profile
 
 
 def manual_region_sync(user: dict, month: str) -> None:
@@ -22,6 +23,14 @@ def manual_region_sync(user: dict, month: str) -> None:
     options = region_options()
     profile = st.selectbox(tr("Region to load", "Регион для загрузки"), sorted(options),
                            format_func=lambda p: f"{options[p].upper()} · @{p}", key="growth_sync_region")
+    sources = region_sources(profile)
+    st.caption(tr("Ad accounts included in this request:", "Кабинеты, которые будут загружены:"))
+    for source in sources:
+        scope = tr("whole dedicated cabinet", "весь кабинет региона") if account_profile(source.get("novakid_account"), source.get("label")) else f"[r:{options[profile]}]"
+        st.write(f"{source.get('label') or source['account_id']} · {source['account_id']} · {scope}")
+    if not any(account_profile(a.get("novakid_account"), a.get("label")) for a in sources):
+        st.warning(tr("No dedicated Paid Social cabinet is configured for this region. Add it in Facebook Ads → Facebook Ad Accounts and assign its region.",
+                      "Для региона не настроен отдельный кабинет Paid Social. Добавьте его в Facebook Ads → Рекламные аккаунты Facebook и выберите регион."))
     today = today_istanbul()
     yesterday = today - timedelta(days=1)
     mode = st.radio(tr("API test period", "Период проверки API"), ["day", "range", "month"],
@@ -66,7 +75,7 @@ def manual_region_sync(user: dict, month: str) -> None:
         if ads.empty:
             st.info(tr("No ads found for this region and period.", "За этот период в регионе нет объявлений."))
         else:
-            st.dataframe(ads[["ad_id", "campaign_name", "ad_name", "category", "partnership", "followers", "spend", "cpf"]],
+            st.dataframe(ads[["ad_account_label", "account_id", "ad_id", "campaign_name", "ad_name", "category", "partnership", "followers", "spend", "cpf"]],
                          hide_index=True, use_container_width=True)
 
 
