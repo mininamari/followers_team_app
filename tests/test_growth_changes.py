@@ -359,6 +359,17 @@ class GrowthDatabaseTests(unittest.TestCase):
             worker.refresh_recent_periods(date(2026, 11, 2))
         store.assert_not_called()
 
+    @patch.object(worker, "_store_paid_from_synced_ads", return_value=(True, []))
+    @patch.object(worker, "sync_ad_account", side_effect=lambda account_id, *a, **k: sync.SyncResult(account_id=account_id))
+    def test_weekly_refresh_syncs_regions_but_rebuilds_paid_from_shared_only(self, sync_account, store):
+        with database.connect_db() as conn:
+            conn.execute("INSERT INTO fb_ad_accounts VALUES('act_il','Novakid Israel',NULL,1,'now')")
+            conn.execute("INSERT INTO fb_ad_accounts VALUES('act_fr','Paid France','novakid_france',1,'now')")
+        worker.refresh_recent_periods(date(2026, 11, 2))
+        synced = {call.args[0] for call in sync_account.call_args_list}
+        self.assertEqual(synced, {"act_1", "act_il", "act_fr"})
+        self.assertEqual(store.call_args.args[4], ["act_1"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 from core.config import now_utc
 from core.database import connect_db
 from core.csv_import import recalc_final
-from integrations.ads_paid_followers import _store_paid_from_synced_ads
+from integrations.ads_paid_followers import _paid_source_ad_account_ids, _store_paid_from_synced_ads
 from integrations.facebook_ads_client import is_configured
 from integrations.facebook_ads_sync import sync_ad_account
 from integrations.instagram_sync import discover_accounts
@@ -91,13 +91,15 @@ def refresh_recent_periods(today: date, snapshot_month: str | None = None) -> st
             if result.status != "ok":
                 raise RuntimeError(f"{account_id}: {result.message}")
     # Rebuild only periods fully inside the successfully refreshed window.
+    # SMM paid comes from shared cabinets only; regional cabinets belong to Paid Social.
+    paid_ids = _paid_source_ad_account_ids()
     with connect_db() as conn:
         periods = conn.execute("""SELECT DISTINCT period_start,period_end FROM meta_publications
             WHERE period_start>=? AND period_end<=?""", (start.isoformat(), end.isoformat())).fetchall()
     for since, until in periods:
         with connect_db() as conn:
             accounts = {r[0] for r in conn.execute("SELECT DISTINCT account FROM meta_publications WHERE period_start=? AND period_end=?", (since, until))}
-        saved, messages = _store_paid_from_synced_ads(since, until, accounts, "scheduled_ads_sync", ids, allow_empty=True)
+        saved, messages = _store_paid_from_synced_ads(since, until, accounts, "scheduled_ads_sync", paid_ids, allow_empty=True)
         if not saved:
             raise RuntimeError("; ".join(messages))
         for account in accounts:
