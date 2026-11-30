@@ -216,6 +216,19 @@ unknown rather than being converted to zero.
 
 ### Load a region on demand
 
+For troubleshooting the regional assumptions, Paid Social & Growth also includes
+**Temporary check: Meta ad accounts** (admin/manager). **Show accessible cabinets**
+reads all pages of `me/adaccounts` using the application's token, including cabinets
+not registered in the app. Select a cabinet and dates (up to 31 days, default yesterday)
+and load its raw ads via API with no region, profile or category filters.
+The screenshot-friendly table includes campaign/ad names, creative thumbnails,
+Instagram follows, account-currency spend and Instagram/Facebook preview links;
+an individual ad card provides a larger preview. Missing follower metrics stay
+blank rather than being labelled zero; API metric fields and notes are inspectable.
+Only ads with Insights rows for that period appear. Results remain in the current
+user's browser session: this diagnostic does not register cabinets, update reports,
+write insight snapshots or alter schedules.
+
 In Paid Social & Growth, select a region under **Test a region now**, choose
 **One day** (yesterday by default), **Date range** (up to 90 days), or **Reporting month**,
 then click **Check API and load region** (admin/manager). No file is needed. The API request is
