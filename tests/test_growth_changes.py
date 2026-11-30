@@ -81,10 +81,11 @@ class GrowthCalculationTests(unittest.TestCase):
         self.assertEqual(worker.latest_due(due + timedelta(days=1)).day, 1)
         self.assertEqual(worker.latest_due(due + timedelta(days=3)).day, 4)
 
+    @patch.object(worker, "connect_db")
     @patch.object(worker, "refresh_recent_periods", return_value="ok")
     @patch.object(worker, "claim_run", return_value=True)
     @patch.object(worker, "is_configured", return_value=True)
-    def test_first_day_run_requests_automatic_follower_snapshot(self, _configured, _claim, refresh):
+    def test_first_day_run_requests_automatic_follower_snapshot(self, _configured, _claim, refresh, _connect):
         self.assertTrue(worker.run_due(datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc)))
         refresh.assert_called_once_with(date(2026, 12, 1), snapshot_month="2026-12")
 
