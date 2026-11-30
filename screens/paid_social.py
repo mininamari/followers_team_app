@@ -14,7 +14,6 @@ from core.i18n import tr
 from core.style import hero
 from integrations.growth_region_sync import region_options, region_preview, region_sources, sync_growth_region, today_istanbul
 from core.ad_accounts import account_profile
-from screens.ads_diagnostics import cabinet_diagnostics
 
 
 def manual_region_sync(user: dict, month: str) -> None:
@@ -112,7 +111,6 @@ def page_paid_social(user: dict) -> None:
         st.error(tr("Access denied", "Нет доступа"))
         return
     hero("Paid Social & Growth", tr("Monthly growth by region and budget", "Рост по месяцам, регионам и бюджетам"), ["SMM", "BA", "Paid Social", "Organic", "Mix"])
-    cabinet_diagnostics(user)
     st.caption(tr(
         "SMM = [c:smm] campaigns excluding a:ba; BA = a:ba campaigns. Other ads without partnership in the ad name (case-insensitive) enter Paid Social. Mix = total − SMM − BA − Paid Social − Organic. Blanks are unknown, not zero. Historical spend derived from rounded CPF is approximate.",
         "SMM = кампании [c:smm] без a:ba; BA = кампании a:ba. Остальные объявления без partnership в названии ad попадают в Paid Social, регистр не важен. Mix = total − SMM − BA − Paid Social − Organic. Пусто означает нет данных, а не ноль. Исторические расходы, восстановленные из округлённого CPF, приблизительные."
