@@ -81,6 +81,13 @@ class GrowthCalculationTests(unittest.TestCase):
         self.assertEqual(worker.latest_due(due + timedelta(days=1)).day, 1)
         self.assertEqual(worker.latest_due(due + timedelta(days=3)).day, 4)
 
+    @patch.object(worker, "refresh_recent_periods", return_value="ok")
+    @patch.object(worker, "claim_run", return_value=True)
+    @patch.object(worker, "is_configured", return_value=True)
+    def test_first_day_run_requests_automatic_follower_snapshot(self, _configured, _claim, refresh):
+        self.assertTrue(worker.run_due(datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc)))
+        refresh.assert_called_once_with(date(2026, 12, 1), snapshot_month="2026-12")
+
     def test_first_on_friday_uses_one_slot_across_year_boundary(self):
         due = datetime(2027, 1, 1, 0, 0, tzinfo=timezone.utc)
         self.assertEqual(worker.latest_due(due).isoformat(), "2027-01-01T03:00:00+03:00")
@@ -317,6 +324,19 @@ class GrowthDatabaseTests(unittest.TestCase):
             "act_1", date(2026, 10, 1), date(2026, 10, 31),
             triggered_by="scheduled_ads_sync", enforce_cooldown=False,
         )
+
+    @patch.object(worker, "discover_accounts", return_value=[
+        {"username": "Novakid_DE", "followers_count": 1200},
+        {"username": "novakid_israel", "followers_count": 800},
+    ])
+    def test_monthly_worker_captures_instagram_follower_totals(self, _discover):
+        saved = worker.capture_monthly_follower_snapshots("2026-12")
+        rows = db.db_df("SELECT account,month,followers_on_first FROM growth_monthly_inputs ORDER BY account")
+        self.assertEqual(saved, 2)
+        self.assertEqual(rows.to_dict("records"), [
+            {"account": "novakid_de", "month": "2026-12", "followers_on_first": 1200},
+            {"account": "novakid_israel", "month": "2026-12", "followers_on_first": 800},
+        ])
 
     @patch.object(worker, "sync_ad_account", return_value=sync.SyncResult(account_id="act_1"))
     def test_weekly_refresh_updates_report_but_preserves_manual_followers(self, sync_account):

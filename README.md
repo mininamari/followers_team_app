@@ -188,7 +188,9 @@ the creative media ID. Original ad names and edit keys remain intact.
 
 Reports store one cumulative account follower-count snapshot for the first day of
 each month. Paid Social & Growth calculates monthly growth from two consecutive
-snapshots and uses that difference as the denominator for channel shares.
+snapshots and uses that difference as the denominator for channel shares. The
+scheduled run on the first day of each month refreshes accessible Instagram account
+totals through the Graph API and saves the new snapshots automatically.
 
 Paid Social & Growth provides a monthly regional table with SMM, BA, Paid Social,
 Organic, Mix, spend, CPF and percentage shares. SMM uses `[c:smm]` campaigns without
