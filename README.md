@@ -158,3 +158,85 @@ The script refuses to write to a non-empty PostgreSQL database and verifies row 
 - Passwords are stored as PBKDF2-SHA256 hashes with per-password salts.
 - Secrets must be provided through environment variables.
 - SQLite databases, backups, uploads, local env files, caches, and temporary files are ignored by Git.
+
+## Ads and growth reporting
+
+Facebook Ads supports literal campaign-name search and separate BA (`a:ba`,
+including `a:ba_…`) / non-BA views. Select a row for details and daily metrics;
+Instagram post and Facebook preview links are fetched individually by Ad ID.
+Optional link permissions do not prevent spend/follower synchronization. Ad
+creation dates and links populate on the next sync. Facebook links are previews,
+not direct Page post links.
+
+The last table row sums displayed spend, impressions, clicks and Ads followers;
+CPF is total spend / total followers. Account totals below it come from a separate
+whole-period API request and retain Meta's deduplicated reach. They require an
+exact date/region sync and are unaffected by search, BA and Top filters. Daily
+reach in ad rows is explicitly labelled as a sum; it is not unique monthly reach.
+
+`CPF Meta (post)` compares spend of **all ads mapped to a post** against the raw
+Business Suite post follower count for the **identical reporting period**. Those
+followers include organic. A post promoted by multiple ads is shared, not allocated
+or multiplied; its CPF is repeated for context and is not added in the total row.
+Missing period matches or zero denominators show no CPF. This comparison is not an
+alternative paid-only attribution estimate.
+
+Reports show full Ads names, original Ads API followers, optional manual followers,
+and the effective value separately in the table and exports. Matching tries the
+exact ad name, the trailing numeric ID in names like `ukteacher_1903039303`, then
+the creative media ID. Original ad names and edit keys remain intact.
+
+`Total new followers` is a separate **account-level gross follows** input in Reports,
+shared with Paid Social & Growth. It does not overwrite the post-attribution total
+or Dashboard's existing calculations and does not mean net follows after unfollows.
+
+Paid Social & Growth provides a monthly regional table with SMM, BA, Paid Social,
+Organic, Mix, spend, CPF and percentage shares. SMM uses `[c:smm]` campaigns without
+`a:ba`; BA uses the `a:ba` tag. API values require a completed full-calendar-month
+sync; saved inputs take precedence. Organic uses Reports for the exact full month.
+Unknown values stay blank, including derived totals when a required component is
+missing. Zero is entered explicitly. A negative Mix is shown for reconciliation.
+
+The supplied `2026_IG` CSV layout can be imported with preview. The local reference
+snapshot in `data/reference_growth_2026_ig.csv` contains the accessible source as of
+16 November 2026; importing is explicit and does not change the Google Sheet.
+Historical spends reconstructed as followers × rounded CPF are approximate.
+Unknown profile mappings such as TR2 remain explicit regional labels. For source
+rows with a known account total, blank follower categories become zero, matching
+the verified subtraction formulas in the source sheet; missing spend stays unknown.
+
+**Methodology pending:** the separate methodology Google Sheet returned access
+403. Automatic classification of other campaigns as “Paid Social without
+partnership” is intentionally not inferred; use its separate monthly inputs until
+that rule is confirmed. The imported table's Mix formula is
+`total − SMM − BA − Paid Social − Organic`. For new/manual inputs, blanks stay
+unknown rather than being converted to zero.
+
+## Weekly and monthly automatic Ads refresh
+
+Start the application with:
+
+```bash
+python scripts/run_app.py
+```
+
+This is also the Procfile start command. If Railway has an explicit Start Command,
+update it to the command above when deploying. The launcher runs Streamlit and a
+separate persistent worker; no browser session is required. The host must remain
+running (disable sleep/serverless suspension for this service).
+
+Defaults: every Friday and the **1st of each month at 03:00 Europe/Istanbul**.
+The monthly run refreshes the entire month that just ended. If the 1st is a Friday,
+both schedules share a single run. Set `ADS_SYNC_TIMEZONE` and
+`ADS_SYNC_HOUR` to change the time for both schedules, or
+`ADS_WEEKLY_SYNC_ENABLED=false` to disable both (the existing variable name is retained).
+The worker checks once a minute. On first start/restart it catches up the latest
+due weekly/monthly slot if it has no successful run in the database. Failed runs retry after
+one hour, interrupted runs after a 12-hour lease. Each account also has the existing
+sync lock. The worker refreshes the previous calendar month and current month
+through yesterday, then rebuilds uploaded report periods wholly inside that range.
+Manual corrections are preserved. A failed account prevents report rebuilding.
+History and failures appear under Facebook Ads → Automatic Ads updates.
+
+The code and schedule require deployment before they affect the production app.
+No production sync or deployment is performed by the local test suite.

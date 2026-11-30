@@ -5,6 +5,7 @@ from datetime import date, timedelta
 import pandas as pd
 import streamlit as st
 
+from core.ads_reporting import enrich_ads, ads_totals
 from core.auth import has_permission
 from core.config import now_utc
 from core.database import connect_db
@@ -56,7 +57,7 @@ def _instagram_profile_options(account_ids: list[str]) -> dict[str, str]:
         f"""SELECT DISTINCT c.name AS campaign_name, a.name AS ad_name, ia.username
             FROM fb_campaigns c
             JOIN fb_ads a ON a.campaign_id = c.campaign_id
-            LEFT JOIN fb_creatives cr ON cr.ad_id = a.ad_id
+            LEFT JOIN fb_creatives cr ON cr.creative_id = (SELECT cc.creative_id FROM fb_creatives cc WHERE cc.ad_id=a.ad_id ORDER BY cc.updated_at DESC, cc.creative_id DESC LIMIT 1)
             LEFT JOIN fb_instagram_accounts ia
               ON ia.account_id = c.account_id
              AND ia.instagram_user_id = cr.instagram_user_id
@@ -119,6 +120,8 @@ def _ads_overview_df(
             a.ad_id,
             a.name AS ad_name,
             a.status AS ad_status,
+            a.created_time, a.instagram_permalink_url, a.preview_shareable_link, a.link_error,
+            cr.effective_instagram_media_id,
             cr.creative_id,
             cr.title,
             cr.thumbnail_url,
@@ -137,7 +140,7 @@ def _ads_overview_df(
             END AS cpf
         FROM fb_campaigns c
         JOIN fb_ads a ON a.campaign_id = c.campaign_id
-        LEFT JOIN fb_creatives cr ON cr.ad_id = a.ad_id
+        LEFT JOIN fb_creatives cr ON cr.creative_id = (SELECT cc.creative_id FROM fb_creatives cc WHERE cc.ad_id=a.ad_id ORDER BY cc.updated_at DESC, cc.creative_id DESC LIMIT 1)
         LEFT JOIN fb_instagram_accounts ia
             ON ia.account_id = c.account_id
            AND ia.instagram_user_id = cr.instagram_user_id
@@ -154,6 +157,8 @@ def _ads_overview_df(
             a.ad_id,
             a.name,
             a.status,
+            a.created_time, a.instagram_permalink_url, a.preview_shareable_link, a.link_error,
+            cr.effective_instagram_media_id,
             cr.creative_id,
             cr.title,
             cr.thumbnail_url,
@@ -239,6 +244,18 @@ def _add_performance_flags(df: pd.DataFrame, since: date, until: date) -> pd.Dat
     return df
 
 
+def _render_account_totals(account_ids: list[str], since: date, until: date, scope: str) -> None:
+    st.markdown("### " + tr("Ad account totals (API)", "Итоги рекламного кабинета (API)"))
+    totals = db_df("SELECT * FROM fb_period_totals WHERE period_start=? AND period_end=? AND region_code=?", [since.isoformat(), until.isoformat(), scope])
+    totals = totals[totals["account_id"].isin(account_ids)]
+    st.caption(tr("Exact synced period and region. Campaign search, BA and Top filters do not affect these account totals. Reach is deduplicated by Meta within each account.", "Точный период и регион синхронизации. Поиск, BA и Top не изменяют итоги кабинета. Meta устраняет повторы охвата внутри каждого кабинета."))
+    if totals.empty:
+        st.info(tr("Sync this exact period to load account totals.", "Синхронизируйте этот период для загрузки итогов кабинета."))
+    else:
+        totals["cpf"] = totals["spend"] / totals["followers"].replace(0, float("nan"))
+        st.dataframe(totals[["account_id", "currency", "spend", "impressions", "reach", "clicks", "followers", "cpf", "updated_at"]], hide_index=True, use_container_width=True)
+
+
 def page_facebook_ads(user: dict) -> None:
     if not has_permission(user, "view_fb_ads"):
         st.error(tr("You do not have permission to view Facebook Ads.", "У вас нет прав для просмотра Facebook Ads."))
@@ -264,6 +281,15 @@ def page_facebook_ads(user: dict) -> None:
         )
 
     can_manage = has_permission(user, "manage_fb_ads")
+    with st.expander(tr("Automatic Ads updates", "Автоматическое обновление рекламы")):
+        import os
+        st.caption(tr("Every Friday and the 1st of each month", "Каждую пятницу и 1-го числа каждого месяца")
+                   + f" · {int(os.getenv('ADS_SYNC_HOUR', '3')):02d}:00 · {os.getenv('ADS_SYNC_TIMEZONE', 'Europe/Istanbul')}")
+        runs = db_df("SELECT * FROM scheduled_sync_runs ORDER BY scheduled_for DESC LIMIT 8")
+        if runs.empty:
+            st.info(tr("No worker runs recorded. Start the server with python scripts/run_app.py.", "Запусков ещё нет. Сервер должен запускаться командой python scripts/run_app.py."))
+        else:
+            st.dataframe(runs, hide_index=True, use_container_width=True)
 
     if can_manage:
         with st.expander(tr("Facebook Ad Accounts", "Рекламные аккаунты Facebook"), expanded=False):
@@ -390,9 +416,22 @@ def page_facebook_ads(user: dict) -> None:
     st.markdown("### " + tr("Campaigns And Ads", "Кампании и объявления"))
     overview = _ads_overview_df(account_ids, since, until, selected_instagram_profile)
     if overview.empty:
-        st.info(tr("No data yet. Run sync above.", "Пока нет данных. Запустите синхронизацию выше."))
+        st.info(tr("No ad rows for this period. Run sync above if needed.", "Нет строк объявлений за этот период. При необходимости запустите синхронизацию."))
+        _render_account_totals(account_ids, since, until, instagram_profile_regions.get(selected_instagram_profile, ""))
         return
 
+    overview = enrich_ads(overview, since.isoformat(), until.isoformat())
+    search_col, budget_col = st.columns([2, 1])
+    search = search_col.text_input(tr("Search campaigns", "Поиск по названиям кампаний"))
+    budget = budget_col.selectbox(tr("Budget", "Бюджет"), ["All", "BA", "Non-BA"])
+    if search:
+        overview = overview[overview["campaign_name"].fillna("").str.contains(search, case=False, regex=False)]
+    if budget != "All":
+        overview = overview[overview["budget"] == budget]
+    st.caption(tr(
+        "CPF Ads = spend / Ads follows. CPF Meta (post) = spend of all linked ads / Business Suite post follows for the exact same period; this includes organic follows. Shared post values must not be added across ads. BA uses the a:ba campaign tag.",
+        "CPF Ads = расходы / подписки Ads. CPF Meta (пост) = расходы всех связанных объявлений / подписки поста Business Suite за тот же период, включая органические. Значения одного поста не суммируются по объявлениям. BA определяется по метке a:ba в кампании."
+    ))
     overview = _add_performance_flags(overview, since, until)
     overview_full = overview
 
@@ -406,30 +445,36 @@ def page_facebook_ads(user: dict) -> None:
     filter_col, sort_col = st.columns([2, 1])
     view_filter = filter_col.radio(
         tr("Show", "Показать"),
-        [tr("All", "Все"), "Top spend", "Fatigue", "High spend / low CTR"],
+        [tr("All", "Все"), "Top followers", "Best CPF", "Top spend", "Fatigue", "High spend / low CTR"],
         horizontal=True,
     )
     sort_label = sort_col.selectbox(tr("Sort by", "Сортировать по"), list(sort_options.keys()))
 
-    if view_filter == "Top spend":
+    if view_filter == "Top followers":
+        overview = overview.sort_values("followers", ascending=False).head(10)
+    elif view_filter == "Best CPF":
+        overview = overview[overview["followers"] > 0].sort_values("cpf").head(10)
+    elif view_filter == "Top spend":
         overview = overview.sort_values("spend", ascending=False).head(10)
     elif view_filter == "Fatigue":
         overview = overview[overview["fatigue"] != ""]
     elif view_filter == "High spend / low CTR":
         overview = overview[overview["performance_flag"] != ""]
 
-    sort_key = sort_options[sort_label]
+    sort_key = {"Top followers": "followers", "Best CPF": "cpf", "Top spend": "spend"}.get(view_filter, sort_options[sort_label])
     overview = overview.sort_values(sort_key, ascending=(sort_key == "cpf"), na_position="last")
 
     if overview.empty:
         st.info(tr("No ads match the selected filter.", "Нет объявлений под выбранный фильтр."))
     else:
         display_cols = [
-            "instagram_username", "campaign_name", "ad_name", "ad_status", "thumbnail_url", "spend", "impressions",
-            "reach", "ctr", "followers", "cpf", "fatigue", "performance_flag", "tags",
+            "instagram_username", "campaign_name", "ad_name", "budget", "created_time", "ad_status", "instagram_permalink_url", "preview_shareable_link", "thumbnail_url", "spend", "impressions",
+            "reach", "clicks", "ctr", "followers", "cpf", "meta_followers", "cpf_meta", "fatigue", "performance_flag", "tags",
         ]
-        st.dataframe(
-            overview[display_cols],
+        displayed = pd.concat([overview[display_cols], pd.DataFrame([ads_totals(overview)])], ignore_index=True)
+        selection = st.dataframe(
+            displayed,
+            on_select="rerun", selection_mode="single-row", key="ads_selected_row",
             use_container_width=True,
             hide_index=True,
             column_config={
@@ -437,6 +482,12 @@ def page_facebook_ads(user: dict) -> None:
                 "campaign_name": tr("Campaign", "Кампания"),
                 "ad_name": tr("Ad", "Объявление"),
                 "ad_status": tr("Status", "Статус"),
+                "created_time": tr("Created", "Создано"),
+                "reach": tr("Sum of daily reach", "Сумма дневного охвата"),
+                "instagram_permalink_url": st.column_config.LinkColumn("Instagram", display_text="Instagram ↗"),
+                "preview_shareable_link": st.column_config.LinkColumn("Facebook preview", display_text="Preview ↗"),
+                "meta_followers": "Followers Meta (post)",
+                "cpf_meta": st.column_config.NumberColumn("CPF Meta (post)", format="%.2f"),
                 "thumbnail_url": st.column_config.ImageColumn("Creative"),
                 "spend": st.column_config.NumberColumn("Spend, USD", format="$%.2f"),
                 "ctr": st.column_config.NumberColumn("CTR, %", format="%.2f%%"),
@@ -447,6 +498,22 @@ def page_facebook_ads(user: dict) -> None:
                 "tags": tr("Tags", "Теги"),
             },
         )
+
+        selected = selection.selection.rows
+        if selected and selected[0] < len(overview):
+            ad = overview.iloc[selected[0]]
+            with st.container(border=True):
+                st.subheader(str(ad["ad_name"]))
+                st.write(str(ad["campaign_name"]))
+                st.caption(f"Ad ID: {ad['ad_id']} · {ad['created_time'] or '—'}")
+                for field, label in (("instagram_permalink_url", "Instagram ↗"), ("preview_shareable_link", "Facebook preview ↗")):
+                    if pd.notna(ad[field]) and str(ad[field]).startswith("https://"):
+                        st.link_button(label, ad[field])
+                if ad.get("link_error"):
+                    st.caption(str(ad["link_error"]))
+                st.line_chart(db_df("SELECT date_start, spend, instagram_followers FROM fb_insights WHERE ad_id=? AND date_start>=? AND date_stop<=? ORDER BY date_start", [ad["ad_id"], since.isoformat(), until.isoformat()]).set_index("date_start"))
+
+    _render_account_totals(account_ids, since, until, instagram_profile_regions.get(selected_instagram_profile, ""))
 
     st.markdown("### " + tr("Creative Tags", "Теги креативов"))
     st.caption(

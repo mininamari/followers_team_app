@@ -330,6 +330,7 @@ def init_db() -> None:
         )
         conn.commit()
         ensure_schema_columns(conn)
+        ensure_growth_schema(conn)
         merge_known_account_aliases(conn)
         backfill_monthly_follower_totals(conn)
         purge_non_novakid_data(conn)
@@ -504,6 +505,10 @@ def _table_columns(conn, table: str) -> set[str]:
 
 
 def ensure_schema_columns(conn) -> None:
+    ad_cols = _table_columns(conn, "fb_ads")
+    for column in ("created_time", "instagram_permalink_url", "preview_shareable_link", "link_error"):
+        if column not in ad_cols:
+            conn.execute(f"ALTER TABLE fb_ads ADD COLUMN {column} TEXT")
     user_cols = _table_columns(conn, "users")
     if "auth_version" not in user_cols:
         conn.execute("ALTER TABLE users ADD COLUMN auth_version INTEGER NOT NULL DEFAULT 1")
@@ -550,6 +555,31 @@ def ensure_schema_columns(conn) -> None:
         conn.execute("ALTER TABLE fb_sync_log ADD COLUMN period_start TEXT")
     if "period_end" not in sync_log_cols:
         conn.execute("ALTER TABLE fb_sync_log ADD COLUMN period_end TEXT")
+    conn.commit()
+
+
+def ensure_growth_schema(conn) -> None:
+    conn.execute("""CREATE TABLE IF NOT EXISTS fb_period_totals (
+        account_id TEXT NOT NULL, region_code TEXT NOT NULL DEFAULT '',
+        period_start TEXT NOT NULL, period_end TEXT NOT NULL,
+        spend REAL, impressions INTEGER, reach INTEGER, clicks INTEGER,
+        followers REAL, currency TEXT, updated_at TEXT NOT NULL,
+        PRIMARY KEY(account_id, region_code, period_start, period_end)
+    )""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS growth_monthly_inputs (
+        account TEXT NOT NULL, month TEXT NOT NULL,
+        total_new_followers INTEGER,
+        smm_followers INTEGER, smm_spend REAL,
+        ba_followers INTEGER, ba_spend REAL,
+        paid_social_followers INTEGER, paid_social_spend REAL,
+        organic_followers INTEGER, influencer_spend REAL,
+        source TEXT, updated_by TEXT NOT NULL, updated_at TEXT NOT NULL,
+        PRIMARY KEY(account, month)
+    )""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS scheduled_sync_runs (
+        scheduled_for TEXT PRIMARY KEY, started_at TEXT NOT NULL,
+        finished_at TEXT, status TEXT NOT NULL, message TEXT
+    )""")
     conn.commit()
 
 

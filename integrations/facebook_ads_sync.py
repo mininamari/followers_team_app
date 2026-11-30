@@ -6,7 +6,8 @@ from typing import Optional
 
 from core.config import now_utc
 from core.database import connect_db
-from integrations.facebook_ads_client import FacebookApiError, get_ads_by_ids, get_insights, get_instagram_accounts
+from integrations.facebook_ads_client import (FacebookApiError, get_ads_by_ids, get_insights,
+    get_instagram_accounts, get_ad_links, get_account_totals)
 
 MAX_SYNC_DAYS = 90
 SYNC_COOLDOWN_MINUTES = 5
@@ -171,6 +172,15 @@ def sync_ad_account(
                 region_code=region_code,
             )
             ads = get_ads_by_ids([row["ad_id"] for row in insights if row.get("ad_id")])
+            # Complete remote reads before opening a long database write transaction.
+            for ad in ads:
+                ad.update(get_ad_links(ad["id"]))
+            totals = None
+            totals_error = ""
+            try:
+                totals = get_account_totals(account_id, since.isoformat(), until.isoformat(), region_code)
+            except FacebookApiError as exc:
+                totals_error = f"; account totals unavailable: {exc}"
             campaigns_by_id = {
                 ad["campaign"]["id"]: ad["campaign"]
                 for ad in ads
@@ -214,6 +224,11 @@ def sync_ad_account(
                     """,
                     (ad["id"], campaign_id, ad.get("adset_id"), ad.get("name"), ad.get("status"), updated_at),
                 )
+                conn.execute("""UPDATE fb_ads SET created_time=?,
+                    instagram_permalink_url=COALESCE(?, instagram_permalink_url),
+                    preview_shareable_link=COALESCE(?, preview_shareable_link), link_error=?
+                    WHERE ad_id=?""", (ad.get("created_time"), ad.get("instagram_permalink_url"),
+                    ad.get("preview_shareable_link"), ad.get("link_error"), ad["id"]))
 
                 creative = ad.get("creative")
                 if not creative:
@@ -244,6 +259,14 @@ def sync_ad_account(
                 result.creatives += 1
             result.ads = len(ads)
 
+            # Remove old daily rows in the successfully fetched scope, including
+            # ads which now have zero delivery. Failed API reads never reach here.
+            scope_sql = " AND LOWER(c.name) LIKE ?" if region_code else ""
+            scope_params = [f"%[r:{region_code.lower()}]%"] if region_code else []
+            conn.execute(f"""DELETE FROM fb_insights WHERE date_start>=? AND date_stop<=?
+                AND ad_id IN (SELECT a.ad_id FROM fb_ads a JOIN fb_campaigns c
+                ON c.campaign_id=a.campaign_id WHERE c.account_id=?{scope_sql})""",
+                [since.isoformat(), until.isoformat(), account_id, *scope_params])
             for row in insights:
                 conn.execute(
                     """
@@ -265,6 +288,17 @@ def sync_ad_account(
                     ),
                 )
             result.insight_rows = len(insights)
+            # Replace the exact snapshot, including a genuinely empty account period.
+            conn.execute("""DELETE FROM fb_period_totals WHERE account_id=? AND region_code=?
+                AND period_start=? AND period_end=?""",
+                (account_id, region_code or "", since.isoformat(), until.isoformat()))
+            if totals is not None:
+                conn.execute("""INSERT INTO fb_period_totals VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                    (account_id, region_code or "", since.isoformat(), until.isoformat(),
+                     float(totals.get("spend", 0)), int(totals.get("impressions", 0)),
+                     int(totals["reach"]) if totals.get("reach") is not None else None,
+                     int(totals.get("clicks", 0)), _instagram_followers_from_insight(totals),
+                     totals.get("account_currency"), updated_at))
 
             try:
                 instagram_accounts = get_instagram_accounts(account_id)
@@ -293,6 +327,7 @@ def sync_ad_account(
                 f"{result.creatives} creatives, {result.insight_rows} insight rows"
             )
             result.message += f"; {_follow_sync_diagnostics(insights)}"
+            result.message += totals_error
             if profile_name:
                 result.message = f"@{profile_name}: {result.message}"
             _log_finish(conn, log_id, "ok", result.message)
