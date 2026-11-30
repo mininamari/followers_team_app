@@ -10,7 +10,7 @@ import pandas as pd
 
 from core import db, database
 from core.ads_reporting import enrich_ads, ads_totals, report_ad_names
-from core.growth import INPUT_COLUMNS, calculate_growth, growth_totals, reference_rows, save_growth_inputs, growth_report
+from core.growth import INPUT_COLUMNS, calculate_growth, growth_totals, reference_rows, save_growth_inputs, save_follower_snapshot, growth_report
 from integrations.ad_naming import is_ba_campaign, publication_candidates, growth_channel, is_partnership_ad
 from integrations import growth_region_sync as region_sync
 from integrations.ads_paid_followers import resolve_paid_rows
@@ -23,8 +23,8 @@ class GrowthCalculationTests(unittest.TestCase):
         self.assertFalse(is_partnership_ad(None))
         self.assertEqual(growth_channel("[r:de] partnership campaign", "plain"), "paid_social")
         self.assertEqual(growth_channel("[r:de]", "video_Partnership"), "partnership")
-        self.assertEqual(growth_channel("[c:smm]", "partnership"), "smm")
-        self.assertEqual(growth_channel("[c:smm][a:ba_reels]", "partnership"), "ba")
+        self.assertEqual(growth_channel("[c:smm]", "partnership"), "partnership")
+        self.assertEqual(growth_channel("[c:smm][a:ba_reels]", "partnership"), "partnership")
 
     def test_prefixed_id_keeps_exact_name_first_and_matches_numeric_post(self):
         self.assertEqual(publication_candidates("ukteacher_1903039303", "22"), ["ukteacher_1903039303", "1903039303", "22"])
@@ -126,13 +126,13 @@ class GrowthDatabaseTests(unittest.TestCase):
         self.assertEqual(calls["act_1"]["region_code"], "il")
         self.assertIsNone(calls["act_il"]["region_code"])
 
-    def test_untagged_israel_paid_and_partner_survive_preview_and_monthly_coverage(self):
+    def test_untagged_israel_partnership_is_excluded_from_preview_and_monthly_coverage(self):
         self.add_israel_cabinet()
         summary, ads = region_sync.region_preview("novakid_israel", "il", "2026-10-03", "2026-10-03")
-        self.assertEqual(set(ads.ad_id), {"il_paid","il_partner"})
+        self.assertEqual(set(ads.ad_id), {"il_paid"})
         self.assertEqual(set(ads.instagram_username), {"novakid_israel"})
         self.assertEqual(summary.set_index("category").loc["paid_social","followers"], 5)
-        self.assertEqual(summary.set_index("category").loc["partnership","followers"], 9)
+        self.assertNotIn("partnership", set(summary.category))
         with database.connect_db() as conn:
             for cabinet, scope in [("act_1","il"),("act_il","")]:
                 conn.execute("INSERT INTO fb_period_totals VALUES(?,?,'2026-10-01','2026-10-31',0,0,0,0,0,'USD','now')", (cabinet,scope))
@@ -176,6 +176,7 @@ class GrowthDatabaseTests(unittest.TestCase):
             db.ensure_growth_schema(conn)
             db.ensure_growth_schema(conn)
             self.assertIn("created_time", db._table_columns(conn, "fb_ads"))
+            self.assertIn("followers_on_first", db._table_columns(conn, "growth_monthly_inputs"))
 
     def test_regional_sync_enables_paid_social_excluding_partnership_and_keeps_manual(self):
         with database.connect_db() as conn:
@@ -194,8 +195,8 @@ class GrowthDatabaseTests(unittest.TestCase):
         self.assertEqual(row.paid_social_followers, 12)
         self.assertEqual(row.paid_social_api_followers, 5)
         summary, detail = region_sync.region_preview("novakid_de", "de", "2026-10-01", "2026-10-31")
-        self.assertEqual(summary.set_index("category").loc["partnership", "followers"], 5)
-        self.assertEqual(len(detail), 2)
+        self.assertNotIn("partnership", set(summary.category))
+        self.assertEqual(len(detail), 1)
 
     @patch.object(region_sync, "is_configured", return_value=True)
     @patch.object(region_sync, "today_istanbul", return_value=date(2026, 10, 15))
@@ -280,6 +281,16 @@ class GrowthDatabaseTests(unittest.TestCase):
         self.assertEqual(row.smm_followers, 30)
         self.assertTrue(pd.isna(row.smm_api_followers))  # no completed sync log
         self.assertEqual(db.db_df("SELECT SUM(instagram_followers) AS n FROM fb_insights").iloc[0].n, 10)
+
+    def test_monthly_growth_uses_consecutive_first_day_snapshots(self):
+        user = {"role": "manager", "username": "x"}
+        save_follower_snapshot("novakid_de", "2026-10", 1000, user)
+        save_follower_snapshot("novakid_de", "2026-11", 1125, user)
+        report, _ = growth_report("2026-10")
+        row = report[report.account == "novakid_de"].iloc[0]
+        self.assertEqual(row.followers_start, 1000)
+        self.assertEqual(row.followers_end, 1125)
+        self.assertEqual(row.total_new_followers, 125)
 
     @patch.object(sync, "get_instagram_accounts", return_value=[])
     @patch.object(sync, "get_account_totals", return_value={"spend": "80", "reach": "90", "instagram_profile_follow": "8", "account_currency": "USD"})

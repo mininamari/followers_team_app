@@ -79,8 +79,11 @@ def region_preview(profile: str, region_code: str, since: str, until: str) -> tu
         ads = ads[ads["account_id"].isin(dedicated_ids) | ads["campaign_name"].fillna("").str.contains(f"[r:{region_code}]", case=False, regex=False)].copy()
     ads["partnership"] = ads["ad_name"].map(is_partnership_ad) if not ads.empty else pd.Series(dtype=bool)
     ads["category"] = ads.apply(lambda r: growth_channel(r["campaign_name"], r["ad_name"]), axis=1) if not ads.empty else pd.Series(dtype=str)
+    # Partnership ads promote the creator rather than the Novakid account, so
+    # neither their follows nor their spend belong in regional source reporting.
+    ads = ads[ads["category"] != "partnership"].copy()
     rows = []
-    for category in ("smm", "ba", "paid_social", "partnership"):
+    for category in ("smm", "ba", "paid_social"):
         subset = ads[ads["category"] == category]
         follows = float(subset["followers"].sum()) if not subset.empty else 0
         spend = float(subset["spend"].sum()) if not subset.empty else 0

@@ -29,6 +29,11 @@ def month_bounds(month: str) -> tuple[date, date]:
     return start, start.replace(day=calendar.monthrange(start.year, start.month)[1])
 
 
+def next_month(month: str) -> str:
+    start, _ = month_bounds(month)
+    return f"{start.year + (start.month == 12):04d}-{start.month % 12 + 1:02d}"
+
+
 def nullable_number(value, integer=False):
     if value is None or pd.isna(value) or str(value).strip() == "":
         return None
@@ -58,6 +63,27 @@ def save_growth_inputs(frame: pd.DataFrame, user: dict, source: str = "manual") 
                 source=excluded.source,updated_by=excluded.updated_by,updated_at=excluded.updated_at""", record)
         conn.commit()
     return len(records)
+
+
+def save_follower_snapshot(account: str, month: str, followers: object, user: dict) -> None:
+    """Save the total account audience observed on the first day of a month."""
+    require_permission(user, "edit_reports")
+    month_bounds(month)
+    account = str(account).strip().lstrip("@").lower()
+    if not account:
+        raise ValueError("Account is required.")
+    value = nullable_number(followers, True)
+    if value is None:
+        raise ValueError("Follower count is required.")
+    with connect_db() as conn:
+        conn.execute("""INSERT INTO growth_monthly_inputs
+            (account,month,followers_on_first,source,updated_by,updated_at)
+            VALUES(?,?,?,?,?,?)
+            ON CONFLICT(account,month) DO UPDATE SET
+            followers_on_first=excluded.followers_on_first,
+            source=excluded.source,updated_by=excluded.updated_by,updated_at=excluded.updated_at""",
+            (account, month, value, "monthly follower snapshot", user["username"], now_utc()))
+        conn.commit()
 
 
 def reference_rows(frame: pd.DataFrame) -> pd.DataFrame:
@@ -106,7 +132,8 @@ def growth_report(month: str) -> tuple[pd.DataFrame, pd.DataFrame]:
     ids = [a["account_id"] for a in cabinets]
     ads = _ads_overview_df(ids, start, end)
     inputs = db_df("SELECT * FROM growth_monthly_inputs WHERE month=?", [month])
-    accounts = set(inputs["account"])
+    following_inputs = db_df("SELECT * FROM growth_monthly_inputs WHERE month=?", [next_month(month)])
+    accounts = set(inputs["account"]) | set(following_inputs["account"])
     accounts |= {p for a in cabinets if (p := account_profile(a.get("novakid_account"), a.get("label")))}
     if not ads.empty:
         accounts |= set(ads["instagram_username"].dropna())
@@ -123,10 +150,12 @@ def growth_report(month: str) -> tuple[pd.DataFrame, pd.DataFrame]:
     if not accounts:
         accounts = set(REGIONS.values())
     by_account = {r["account"]: r for r in inputs.to_dict("records")}
+    following_by_account = {r["account"]: r for r in following_inputs.to_dict("records")}
     rows = []
     for account in sorted(accounts):
         row = {"account": account, "month": month}
         saved = by_account.get(account, {})
+        following = following_by_account.get(account, {})
         account_ads = ads[ads["instagram_username"] == account] if not ads.empty else ads
         relevant = applicable_accounts(cabinets, account)
         covered = bool(relevant) and all(
@@ -150,8 +179,14 @@ def growth_report(month: str) -> tuple[pd.DataFrame, pd.DataFrame]:
             for suffix, auto in (("followers", auto_followers), ("spend", auto_spend)):
                 manual = saved.get(prefix + "_" + suffix)
                 row[prefix + "_" + suffix] = manual if pd.notna(manual) else auto
-        for col in ("total_new_followers", "influencer_spend"):
-            row[col] = saved.get(col)
+        row["followers_start"] = saved.get("followers_on_first")
+        row["followers_end"] = following.get("followers_on_first")
+        if pd.notna(row["followers_start"]) and pd.notna(row["followers_end"]):
+            row["total_new_followers"] = row["followers_end"] - row["followers_start"]
+        else:
+            # Keep imported Google Sheet periods usable until both snapshots exist.
+            row["total_new_followers"] = saved.get("total_new_followers")
+        row["influencer_spend"] = saved.get("influencer_spend")
         manual_organic = saved.get("organic_followers")
         row["organic_followers"] = manual_organic if pd.notna(manual_organic) else organic_map.get(account)
         row["source"] = saved.get("source", "API / Reports")
@@ -176,4 +211,7 @@ def calculate_growth(frame: pd.DataFrame) -> pd.DataFrame:
 def growth_totals(frame: pd.DataFrame) -> pd.DataFrame:
     # Unknown regions must not silently disappear from the total.
     row = {col: frame[col].sum(min_count=len(frame)) for col in INPUT_COLUMNS}
+    for col in ("followers_start", "followers_end"):
+        if col in frame:
+            row[col] = frame[col].sum(min_count=len(frame))
     return calculate_growth(pd.DataFrame([{"account": "TOTAL", "month": "", **row}]))

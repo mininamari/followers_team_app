@@ -186,16 +186,16 @@ and the effective value separately in the table and exports. Matching tries the
 exact ad name, the trailing numeric ID in names like `ukteacher_1903039303`, then
 the creative media ID. Original ad names and edit keys remain intact.
 
-`Total new followers` is a separate **account-level gross follows** input in Reports,
-shared with Paid Social & Growth. It does not overwrite the post-attribution total
-or Dashboard's existing calculations and does not mean net follows after unfollows.
+Reports store one cumulative account follower-count snapshot for the first day of
+each month. Paid Social & Growth calculates monthly growth from two consecutive
+snapshots and uses that difference as the denominator for channel shares.
 
 Paid Social & Growth provides a monthly regional table with SMM, BA, Paid Social,
 Organic, Mix, spend, CPF and percentage shares. SMM uses `[c:smm]` campaigns without
 `a:ba`; BA uses the `a:ba` tag. Among the remaining ads, names containing
 `partnership` (case-insensitive, checked in the **ad name**, not campaign name)
-are excluded from Paid Social. Each ad belongs to one budget category, so SMM and
-BA are not counted again in Paid Social. API values require a completed full-calendar-month
+are excluded entirely, including their followers and spend, even if the campaign
+has an SMM or BA tag. Each remaining ad belongs to one budget category. API values require a completed full-calendar-month
 sync of all regions or the relevant region across every active ad account;
 saved inputs take precedence. Organic uses Reports for the exact full month.
 Unknown values stay blank, including derived totals when a required component is

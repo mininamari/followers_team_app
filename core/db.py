@@ -569,6 +569,7 @@ def ensure_growth_schema(conn) -> None:
     conn.execute("""CREATE TABLE IF NOT EXISTS growth_monthly_inputs (
         account TEXT NOT NULL, month TEXT NOT NULL,
         total_new_followers INTEGER,
+        followers_on_first INTEGER,
         smm_followers INTEGER, smm_spend REAL,
         ba_followers INTEGER, ba_spend REAL,
         paid_social_followers INTEGER, paid_social_spend REAL,
@@ -576,6 +577,9 @@ def ensure_growth_schema(conn) -> None:
         source TEXT, updated_by TEXT NOT NULL, updated_at TEXT NOT NULL,
         PRIMARY KEY(account, month)
     )""")
+    growth_cols = _table_columns(conn, "growth_monthly_inputs")
+    if "followers_on_first" not in growth_cols:
+        conn.execute("ALTER TABLE growth_monthly_inputs ADD COLUMN followers_on_first INTEGER")
     conn.execute("""CREATE TABLE IF NOT EXISTS scheduled_sync_runs (
         scheduled_for TEXT PRIMARY KEY, started_at TEXT NOT NULL,
         finished_at TEXT, status TEXT NOT NULL, message TEXT
