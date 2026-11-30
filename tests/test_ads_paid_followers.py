@@ -97,7 +97,7 @@ class SavePaidFromAdsApiTests(unittest.TestCase):
                     id INTEGER PRIMARY KEY, file_type TEXT, account TEXT, period_start TEXT, period_end TEXT,
                     filename TEXT, stored_path TEXT, uploaded_by TEXT, uploaded_at TEXT, rows_saved INTEGER, warnings TEXT
                 );
-                CREATE TABLE fb_ad_accounts (account_id TEXT, is_active INTEGER);
+                CREATE TABLE fb_ad_accounts (account_id TEXT, label TEXT, novakid_account TEXT, is_active INTEGER);
                 CREATE TABLE fb_campaigns (campaign_id TEXT, account_id TEXT, name TEXT);
                 CREATE TABLE fb_ads (ad_id TEXT, campaign_id TEXT, name TEXT);
                 CREATE TABLE fb_creatives (ad_id TEXT, instagram_user_id TEXT, effective_instagram_media_id TEXT);
@@ -108,7 +108,9 @@ class SavePaidFromAdsApiTests(unittest.TestCase):
                     period_start TEXT, period_end TEXT
                 );
                 CREATE TABLE ig_media (media_id TEXT, account TEXT);
-                INSERT INTO fb_ad_accounts VALUES('act_1', 1);
+                INSERT INTO fb_ad_accounts VALUES('act_1', 'Novakid PR', NULL, 1);
+                INSERT INTO fb_ad_accounts VALUES('act_mena', 'MENA', 'novakid_mena', 1);
+                INSERT INTO fb_ad_accounts VALUES('act_il', 'Novakid Israel', NULL, 1);
                 INSERT INTO fb_campaigns VALUES('c1', 'act_1', 'campaign');
                 INSERT INTO fb_ads VALUES('a1', 'c1', '111');
                 INSERT INTO fb_insights VALUES('a1', '2026-07-02', '2026-07-02', 20, 4);
@@ -150,6 +152,12 @@ class SavePaidFromAdsApiTests(unittest.TestCase):
         self.assertEqual(self.pr_rows(), [("novakiditalia", "111", 9, 50.0, paid.API_SOURCE_NAME)])
         self.assertFalse(sync.call_args.kwargs["enforce_cooldown"])
         self.assertIn("9", warnings[0])
+
+    @patch.object(paid, "sync_ad_account", return_value=SyncResult(account_id="act_1"))
+    def test_syncs_only_the_shared_cabinet(self, sync) -> None:
+        paid.save_paid_from_ads_api(*PERIOD, {"novakiditalia"}, "maria")
+
+        self.assertEqual([call.args[0] for call in sync.call_args_list], ["act_1"])
 
     @patch.object(paid, "sync_ad_account", return_value=SyncResult(account_id="act_1", status="error", message="boom"))
     def test_failed_sync_keeps_existing_paid_rows(self, _sync) -> None:

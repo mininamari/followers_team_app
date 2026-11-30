@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Optional
 
+from core.ad_accounts import account_profile
 from core.auth import require_permission
 from core.config import ACCOUNT_ALIASES, now_utc
 from core.csv_import import clean_id, is_novakid_account, recalc_final
@@ -95,13 +96,19 @@ def _period_ads(conn, account_ids: list[str], period_start: str, period_end: str
     return [dict(zip(columns, tuple(row))) for row in cursor.fetchall()]
 
 
-def _active_ad_account_ids() -> list[str]:
+def _paid_source_ad_account_ids() -> list[str]:
+    """Active shared cabinets (e.g. Novakid PR) that run posts for every account.
+
+    Dedicated regional cabinets never promote Meta publications, so they are
+    excluded from paid reconciliation: syncing them only costs time.
+    """
     with connect_db() as conn:
         return [
             str(row[0])
             for row in conn.execute(
-                "SELECT account_id FROM fb_ad_accounts WHERE is_active=1"
+                "SELECT account_id, label, novakid_account FROM fb_ad_accounts WHERE is_active=1"
             ).fetchall()
+            if account_profile(row[2], row[1]) is None
         ]
 
 
@@ -185,11 +192,11 @@ def save_paid_from_synced_data(
     """Build paid rows from a completed sync without calling Meta again."""
     if not accounts:
         return False, []
-    ad_account_ids = _active_ad_account_ids()
+    ad_account_ids = _paid_source_ad_account_ids()
     if not ad_account_ids:
         return False, [tr(
-            "No active Facebook ad accounts: add one on the Facebook Ads page to use synchronized data.",
-            "Нет активных рекламных кабинетов: добавьте кабинет на странице Facebook Ads, чтобы использовать синхронизированные данные.",
+            "No active shared ad account (such as Novakid PR): regional ad accounts are not used for paid followers.",
+            "Нет активного общего кабинета (например, Novakid PR): региональные кабинеты для paid-подписчиков не используются.",
         )]
     with connect_db() as conn:
         missing_syncs = [
@@ -236,11 +243,11 @@ def save_paid_from_ads_api(
             f"The period is longer than {MAX_SYNC_DAYS} days: paid followers were not loaded from the ad account.",
             f"Период длиннее {MAX_SYNC_DAYS} дней: paid-подписчики не загружены из рекламного кабинета.",
         )]
-    ad_account_ids = _active_ad_account_ids()
+    ad_account_ids = _paid_source_ad_account_ids()
     if not ad_account_ids:
         return False, [tr(
-            "No active Facebook ad accounts: add one on the Facebook Ads page to load paid followers.",
-            "Нет активных рекламных кабинетов: добавьте кабинет на странице Facebook Ads, чтобы загружать paid-подписчиков.",
+            "No active shared ad account (such as Novakid PR): regional ad accounts are not used for paid followers.",
+            "Нет активного общего кабинета (например, Novakid PR): региональные кабинеты для paid-подписчиков не используются.",
         )]
 
     for ad_account_id in ad_account_ids:
