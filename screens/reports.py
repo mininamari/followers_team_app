@@ -10,7 +10,7 @@ from core.db import db_df
 from core.i18n import tr
 from core.style import hero
 from screens._shared import filtered_results_ui
-from screens.paid_social import total_new_followers_editor
+from screens.paid_social import follower_snapshots_editor
 
 
 def page_report(user: dict) -> None:
@@ -25,7 +25,7 @@ def page_report(user: dict) -> None:
         ),
         ["Followers total − followers paid", "Monthly manual correction", "Export CSV / Excel"],
     )
-    total_new_followers_editor(user)
+    follower_snapshots_editor(user)
     f = filtered_results_ui()
     if f.empty:
         st.info(tr("No final data yet, or the filters returned nothing.", "Пока нет финальных данных или фильтры ничего не нашли."))

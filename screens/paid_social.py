@@ -9,12 +9,11 @@ import streamlit as st
 from core.auth import has_permission
 from core.csv_import import dataframe_to_excel_bytes
 from core.db import db_df
-from core.growth import INPUT_COLUMNS, REGIONS, growth_report, growth_totals, reference_rows, save_growth_inputs, month_bounds
+from core.growth import INPUT_COLUMNS, REGIONS, growth_report, growth_totals, reference_rows, save_growth_inputs, save_follower_snapshot, month_bounds
 from core.i18n import tr
 from core.style import hero
 from integrations.growth_region_sync import region_options, region_preview, region_sources, sync_growth_region, today_istanbul
 from core.ad_accounts import account_profile
-from screens.ads_diagnostics import cabinet_diagnostics
 
 
 def manual_region_sync(user: dict, month: str) -> None:
@@ -80,28 +79,27 @@ def manual_region_sync(user: dict, month: str) -> None:
                          hide_index=True, use_container_width=True)
 
 
-def total_new_followers_editor(user: dict, accounts=None, months=None) -> None:
-    """The profile's actual new follows are independent from post attribution totals."""
-    st.markdown("### " + tr("Total new followers", "Общее количество новых подписчиков"))
-    st.caption(tr("Actual new follows for the whole account, including sources outside posts. Enter the account-level value from Business Suite; this is not the sum of post follows or net follower growth.", "Фактические новые подписки всего аккаунта, включая источники вне постов. Введите показатель аккаунта из Business Suite: это не сумма подписок постов и не чистый прирост после отписок."))
+def follower_snapshots_editor(user: dict, accounts=None, months=None) -> None:
+    """Store one cumulative follower-count snapshot per account and month."""
+    st.markdown("### " + tr("Followers on the 1st", "Подписчики на 1-е число"))
+    st.caption(tr("Enter the account's total follower count observed on the first day of each month. Monthly growth is calculated as the next snapshot minus the current snapshot.", "Укажите общее число подписчиков аккаунта на 1-е число каждого месяца. Прирост месяца считается как следующий снимок минус текущий."))
     rows = db_df("SELECT * FROM growth_monthly_inputs ORDER BY month DESC, account")
     if accounts is not None:
         rows = rows[rows["account"].isin(accounts)]
     if months is not None:
         rows = rows[rows["month"].isin(months)]
-    st.dataframe(rows[["account", "month", "total_new_followers", "updated_by", "updated_at"]], hide_index=True, use_container_width=True)
+    snapshots = rows[rows["followers_on_first"].notna()] if "followers_on_first" in rows else rows.iloc[0:0]
+    st.dataframe(snapshots[["account", "month", "followers_on_first", "updated_by", "updated_at"]], hide_index=True, use_container_width=True,
+                 column_config={"account": tr("Account", "Аккаунт"), "month": tr("Snapshot month", "Месяц снимка"), "followers_on_first": tr("Total followers on the 1st", "Всего подписчиков на 1-е")})
     if has_permission(user, "edit_reports"):
         with st.form("new_follows_form"):
             account = st.selectbox(tr("Account", "Аккаунт"), sorted(set(accounts or REGIONS.values()) | set(rows["account"])))
             month = st.text_input(tr("Month (YYYY-MM)", "Месяц (ГГГГ-ММ)"), value=(sorted(months)[-1] if months is not None and len(months) else date.today().strftime("%Y-%m")))
-            value = st.number_input(tr("New followers", "Новые подписчики"), min_value=0, step=1)
-            save = st.form_submit_button(tr("Save account total", "Сохранить итог аккаунта"))
+            value = st.number_input(tr("Total followers on the 1st", "Всего подписчиков на 1-е"), min_value=0, step=1)
+            save = st.form_submit_button(tr("Save snapshot", "Сохранить снимок"))
         if save:
-            existing = db_df("SELECT * FROM growth_monthly_inputs WHERE account=? AND month=?", [account, month])
-            record = existing.iloc[0].to_dict() if not existing.empty else {"account": account, "month": month}
-            record["total_new_followers"] = value
             try:
-                save_growth_inputs(pd.DataFrame([record]), user, record.get("source") or "manual")
+                save_follower_snapshot(account, month, value, user)
                 st.rerun()
             except ValueError as exc:
                 st.error(str(exc))
@@ -112,10 +110,9 @@ def page_paid_social(user: dict) -> None:
         st.error(tr("Access denied", "Нет доступа"))
         return
     hero("Paid Social & Growth", tr("Monthly growth by region and budget", "Рост по месяцам, регионам и бюджетам"), ["SMM", "BA", "Paid Social", "Organic", "Mix"])
-    cabinet_diagnostics(user)
     st.caption(tr(
-        "SMM = [c:smm] campaigns excluding a:ba; BA = a:ba campaigns. Other ads without partnership in the ad name (case-insensitive) enter Paid Social. Mix = total − SMM − BA − Paid Social − Organic. Blanks are unknown, not zero. Historical spend derived from rounded CPF is approximate.",
-        "SMM = кампании [c:smm] без a:ba; BA = кампании a:ba. Остальные объявления без partnership в названии ad попадают в Paid Social, регистр не важен. Mix = total − SMM − BA − Paid Social − Organic. Пусто означает нет данных, а не ноль. Исторические расходы, восстановленные из округлённого CPF, приблизительные."
+        "Monthly growth is the difference between follower snapshots on the first day of consecutive months. SMM = [c:smm] campaigns excluding a:ba; BA = a:ba campaigns. Partnership ads are excluded entirely, including their follows and spend. Other ads enter Paid Social. Mix = growth − SMM − BA − Paid Social − Organic.",
+        "Месячный прирост — разница числа подписчиков на 1-е число двух соседних месяцев. SMM = кампании [c:smm] без a:ba; BA = кампании a:ba. Partnership-объявления полностью исключаются вместе с подписчиками и расходами. Остальные объявления попадают в Paid Social. Mix = прирост − SMM − BA − Paid Social − Organic."
     ))
     month_date = st.date_input(tr("Reporting month", "Отчётный месяц"), value=today_istanbul().replace(day=1))
     month = month_date.strftime("%Y-%m")
@@ -123,14 +120,17 @@ def page_paid_social(user: dict) -> None:
     result, saved = growth_report(month)
     selected = st.multiselect(tr("Regions", "Регионы"), result["account"].tolist())
     shown = result[result["account"].isin(selected)] if selected else result
-    columns = ["account", "total_new_followers"]
+    columns = ["account", "followers_start", "followers_end", "total_new_followers"]
     for prefix in ("smm", "ba", "paid_social"):
         columns += [prefix + "_followers", prefix + "_spend", prefix + "_cpf", prefix + "_share"]
-    columns += ["organic_followers", "organic_share", "mix_followers", "mix_share", "influencer_spend", "source"]
+    columns += ["organic_followers", "organic_share", "mix_followers", "mix_share", "source"]
     final = pd.concat([shown, growth_totals(shown)], ignore_index=True)[columns]
     if (shown["mix_followers"] < 0).any():
         st.warning(tr("Some channel counts exceed account new follows. Check attribution overlap and input values.", "В некоторых регионах сумма каналов превышает новые подписки аккаунта. Проверьте пересечения атрибуции и исходные значения."))
     config = {col: st.column_config.NumberColumn(col, format="%.2f%%") for col in columns if col.endswith("_share")}
+    config.update({"followers_start": tr("Followers on month start", "Подписчики на начало"),
+                   "followers_end": tr("Followers on next month start", "Подписчики на начало следующего месяца"),
+                   "total_new_followers": tr("Monthly follower growth", "Прирост подписчиков за месяц")})
     config.update({col: st.column_config.NumberColumn(col, format="%.2f") for col in columns if col.endswith(("_spend", "_cpf"))})
     st.dataframe(final, hide_index=True, use_container_width=True, column_config=config)
     st.download_button("CSV", final.to_csv(index=False).encode("utf-8-sig"), "paid_social_growth.csv", "text/csv")
@@ -142,8 +142,12 @@ def page_paid_social(user: dict) -> None:
         with st.expander(tr("Monthly inputs and corrections", "Месячные данные и корректировки")):
             inputs = pd.DataFrame({"account": result["account"], "month": month}).merge(saved.drop(columns="month"), on="account", how="left")
             st.caption(tr("Blank SMM/BA/Paid Social uses API; blank Organic uses Reports. Enter zero explicitly when a channel has no follows.", "Пустые SMM/BA/Paid Social берутся из API, Organic — из Reports. Если у канала нет подписок, укажите ноль явно."))
-            edited = st.data_editor(inputs[["account", "month", *INPUT_COLUMNS]], hide_index=True, use_container_width=True,
-                disabled=["account", "month"], column_config={col: st.column_config.NumberColumn(col, min_value=0, step=1 if "followers" in col else 0.01) for col in INPUT_COLUMNS}, key="growth_editor")
+            editor_columns = ["account", "month", *INPUT_COLUMNS]
+            editor_config = {col: st.column_config.NumberColumn(col, min_value=0, step=1 if "followers" in col else 0.01) for col in INPUT_COLUMNS}
+            editor_config["total_new_followers"] = st.column_config.NumberColumn(tr("Imported monthly growth", "Импортированный месячный прирост"), disabled=True)
+            editor_config["influencer_spend"] = None
+            edited = st.data_editor(inputs[editor_columns], hide_index=True, use_container_width=True,
+                disabled=["account", "month", "total_new_followers", "influencer_spend"], column_config=editor_config, key="growth_editor")
             if st.button(tr("Save monthly inputs", "Сохранить месячные данные")):
                 try:
                     save_growth_inputs(edited, user)

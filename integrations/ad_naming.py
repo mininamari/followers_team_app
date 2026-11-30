@@ -61,9 +61,11 @@ def is_partnership_ad(name: object) -> bool:
 
 
 def growth_channel(campaign_name: object, ad_name: object) -> str:
-    """Exclusive budgets; partnership is excluded from the remaining Paid Social."""
+    """Exclusive budgets; partnership ads never contribute follows or spend."""
+    if is_partnership_ad(ad_name):
+        return "partnership"
     if is_ba_campaign(campaign_name):
         return "ba"
     if re.search(r"\[c:smm\]", str(campaign_name or ""), re.I):
         return "smm"
-    return "partnership" if is_partnership_ad(ad_name) else "paid_social"
+    return "paid_social"
