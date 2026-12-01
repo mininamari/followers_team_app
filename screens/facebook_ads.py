@@ -451,8 +451,8 @@ def page_facebook_ads(user: dict) -> None:
     if budget != "All":
         overview = overview[overview["budget"] == budget]
     st.caption(tr(
-        "CPF Ads = spend / Ads follows. CPF Meta (post) = spend of all linked ads / Business Suite post follows for the exact same period; this includes organic follows. Shared post values must not be added across ads. BA uses the a:ba campaign tag.",
-        "CPF Ads = расходы / подписки Ads. CPF Meta (пост) = расходы всех связанных объявлений / подписки поста Business Suite за тот же период, включая органические. Значения одного поста не суммируются по объявлениям. BA определяется по метке a:ba в кампании."
+        "CPF Ads = spend / Ads follows. CPF Meta (post) = spend of all linked ads / Business Suite post follows for the exact same period; this includes organic follows. Followers paid (manual) = the post's manual correction from Reports; without one it equals the API value. Shared post values must not be added across ads. BA uses the a:ba campaign tag.",
+        "CPF Ads = расходы / подписки Ads. CPF Meta (пост) = расходы всех связанных объявлений / подписки поста Business Suite за тот же период, включая органические. Подписчики paid (ручн.) = ручная корректировка поста из Reports; без неё совпадает со значением API. Значения одного поста не суммируются по объявлениям. BA определяется по метке a:ba в кампании."
     ))
     overview = _add_performance_flags(overview, since, until)
     overview_full = overview
@@ -491,7 +491,8 @@ def page_facebook_ads(user: dict) -> None:
     else:
         display_cols = [
             "instagram_username", "campaign_name", "ad_name", "budget", "created_time", "ad_status", "instagram_permalink_url", "preview_shareable_link", "thumbnail_url", "spend", "impressions",
-            "reach", "clicks", "ctr", "followers", "cpf", "meta_followers", "cpf_meta", "fatigue", "performance_flag", "tags",
+            "reach", "clicks", "ctr", "meta_followers", "cpf_meta", "followers", "cpf", "paid_followers", "cpf_paid",
+            "fatigue", "performance_flag", "tags",
         ]
         displayed = pd.concat([overview[display_cols], pd.DataFrame([ads_totals(overview)])], ignore_index=True)
         selection = st.dataframe(
@@ -515,6 +516,10 @@ def page_facebook_ads(user: dict) -> None:
                 "ctr": st.column_config.NumberColumn("CTR, %", format="%.2f%%"),
                 "followers": st.column_config.NumberColumn(tr("Followers (API)", "Подписчики (API)"), format="%.0f"),
                 "cpf": st.column_config.NumberColumn("CPF (API), USD", format="$%.2f"),
+                "paid_followers": st.column_config.NumberColumn(
+                    tr("Followers paid (manual)", "Подписчики paid (ручн.)"), format="%.0f",
+                ),
+                "cpf_paid": st.column_config.NumberColumn(tr("CPF paid (manual), USD", "CPF paid (ручн.), USD"), format="$%.2f"),
                 "fatigue": "",
                 "performance_flag": "",
                 "tags": tr("Tags", "Теги"),
