@@ -7,10 +7,23 @@ from integrations.ad_naming import publication_candidates, is_ba_campaign
 
 
 def enrich_ads(ads: pd.DataFrame, since: str, until: str) -> pd.DataFrame:
-    """Match only identical reporting periods; never allocate post totals to ads."""
+    """Match only identical reporting periods; never allocate post totals to ads.
+
+    Adds three follower views per ad: the post's Meta follows (organic + paid),
+    the ad's API follows, and the effective paid follows, which use the post's
+    manual correction from Reports when one exists and the API value otherwise.
+    """
     result = ads.copy()
     meta = db_df("SELECT account, publication_id, meta_followers FROM meta_publications WHERE period_start=? AND period_end=?", [since, until])
     lookup = {(str(r.account), str(r.publication_id)): float(r.meta_followers) for r in meta.itertuples()}
+    accounts_by_id: dict[str, set[str]] = {}
+    for account, publication_id in lookup:
+        accounts_by_id.setdefault(publication_id, set()).add(account)
+    overrides = db_df(
+        "SELECT account, publication_id, manual_pr_followers FROM follower_overrides WHERE period_start=? AND period_end=?",
+        [since, until],
+    )
+    manual = {(str(r.account), str(r.publication_id)): float(r.manual_pr_followers) for r in overrides.itertuples()}
     result["budget"] = result["campaign_name"].map(lambda name: "BA" if is_ba_campaign(name) else "Non-BA")
     result["meta_key"] = None
     result["meta_followers"] = float("nan")
@@ -18,15 +31,31 @@ def enrich_ads(ads: pd.DataFrame, since: str, until: str) -> pd.DataFrame:
     for idx, row in result.iterrows():
         for candidate in publication_candidates(row.get("ad_name"), row.get("effective_instagram_media_id")):
             key = (str(row.get("instagram_username")), candidate)
-            if key in lookup:
-                result.at[idx, "meta_key"] = "|".join(key)
-                result.at[idx, "meta_followers"] = lookup[key]
-                break
+            if key not in lookup:
+                # Same rule as paid reconciliation: a post ID owned by exactly one
+                # account is enough when the ad's Instagram account is unknown.
+                owners = accounts_by_id.get(candidate, set())
+                if len(owners) != 1:
+                    continue
+                key = (next(iter(owners)), candidate)
+            result.at[idx, "meta_key"] = "|".join(key)
+            result.at[idx, "meta_followers"] = lookup[key]
+            break
+    result["paid_followers"] = result["followers"].astype(float)
+    result["cpf_paid"] = result["cpf"]
+    result["manual_override"] = False
     matched = result[result["meta_key"].notna()]
-    for _, group in matched.groupby("meta_key"):
+    for meta_key, group in matched.groupby("meta_key"):
+        spend = group["spend"].sum()
         follows = group["meta_followers"].iloc[0]
         if follows > 0:
-            result.loc[group.index, "cpf_meta"] = group["spend"].sum() / follows
+            result.loc[group.index, "cpf_meta"] = spend / follows
+        account, publication_id = meta_key.split("|", 1)
+        if (account, publication_id) in manual:
+            value = manual[(account, publication_id)]
+            result.loc[group.index, "paid_followers"] = value
+            result.loc[group.index, "cpf_paid"] = spend / value if value > 0 else float("nan")
+            result.loc[group.index, "manual_override"] = True
     return result
 
 

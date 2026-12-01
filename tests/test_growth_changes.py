@@ -263,6 +263,27 @@ class GrowthDatabaseTests(unittest.TestCase):
         other = enrich_ads(ads, "2026-10-01", "2026-10-30")
         self.assertTrue(other.cpf_meta.isna().all())
 
+    def test_paid_followers_use_manual_correction_or_fall_back_to_api(self):
+        from screens.facebook_ads import _ads_overview_df
+        ads = _ads_overview_df(["act_1"], date(2026, 10, 1), date(2026, 10, 31))
+        result = enrich_ads(ads, "2026-10-01", "2026-10-31")
+        self.assertEqual(result.paid_followers.tolist(), result.followers.astype(float).tolist())
+        self.assertEqual(result.cpf_paid.tolist(), result.cpf.tolist())
+        with database.connect_db() as conn:
+            conn.execute("INSERT INTO follower_overrides VALUES('novakid_de','2026-10-01','2026-10-31','111',4,'u','now')")
+            conn.commit()
+        result = enrich_ads(ads, "2026-10-01", "2026-10-31")
+        self.assertEqual(result.paid_followers.tolist(), [4, 4])
+        self.assertEqual(result.cpf_paid.tolist(), [25, 25])
+        self.assertTrue(result.manual_override.all())
+
+    def test_meta_post_matches_by_id_when_ad_account_is_unknown(self):
+        ads = pd.DataFrame([dict(ad_name="111_teacher", campaign_name="c", instagram_username=None,
+                                 effective_instagram_media_id=None, spend=10.0, followers=2, cpf=5.0)])
+        result = enrich_ads(ads, "2026-10-01", "2026-10-31")
+        self.assertEqual(result.meta_followers.tolist(), [20])
+        self.assertEqual(result.cpf_meta.tolist(), [0.5])
+
     def test_report_names_keep_prefix(self):
         result = report_ad_names(pd.DataFrame([dict(account="novakid_de", period_start="2026-10-01", period_end="2026-10-31", publication_id="111")]))
         self.assertEqual(result.iloc[0].ad_name, "111; teacher_111")
