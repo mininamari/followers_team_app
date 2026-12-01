@@ -129,7 +129,7 @@ class GrowthDatabaseTests(unittest.TestCase):
     @patch.object(region_sync, "sync_ad_account", return_value=sync.SyncResult(account_id="x"))
     def test_israel_loads_dedicated_cabinet_without_tag_and_skips_france(self, load, *_):
         self.add_israel_cabinet()
-        result = region_sync.sync_growth_region("2026-10", "novakid_israel", {"username":"u","role":"manager"},
+        result = region_sync.sync_growth_region("2026-10", "novakid_israel", {"username":"u","role":"admin"},
                                                since=date(2026,10,3), until=date(2026,10,3))
         self.assertTrue(result["ok"])
         calls = {c.args[0]: c.kwargs for c in load.call_args_list}
@@ -213,7 +213,7 @@ class GrowthDatabaseTests(unittest.TestCase):
     @patch.object(region_sync, "today_istanbul", return_value=date(2026, 10, 15))
     @patch.object(region_sync, "sync_ad_account", return_value=sync.SyncResult(account_id="act_1"))
     def test_manual_region_load_is_scoped_and_clamps_current_month(self, load, *_):
-        result = region_sync.sync_growth_region("2026-10", "novakid_de", {"username":"u", "role":"manager"})
+        result = region_sync.sync_growth_region("2026-10", "novakid_de", {"username":"u", "role":"admin"})
         self.assertTrue(result["ok"])
         self.assertEqual(result["until"], "2026-10-15")
         load.assert_called_once_with("act_1", date(2026,10,1), date(2026,10,15), triggered_by="u", region_code="de", profile_name="novakid_de")
@@ -226,24 +226,25 @@ class GrowthDatabaseTests(unittest.TestCase):
     def test_failed_region_account_does_not_produce_success_preview(self, load, *_):
         with database.connect_db() as conn:
             conn.execute("INSERT INTO fb_ad_accounts VALUES('act_2','Other',NULL,1,'now')")
-        result = region_sync.sync_growth_region("2026-10", "novakid_de", {"username":"u", "role":"manager"})
+        result = region_sync.sync_growth_region("2026-10", "novakid_de", {"username":"u", "role":"admin"})
         self.assertFalse(result["ok"])
         self.assertIn("failed", result["messages"][-1])
 
     @patch.object(region_sync, "today_istanbul", return_value=date(2026, 11, 30))
     @patch.object(region_sync, "sync_ad_account")
     def test_region_sync_rejects_viewer_and_future_before_api(self, load, _today):
-        with self.assertRaises(PermissionError):
-            region_sync.sync_growth_region("2026-10", "novakid_de", {"username":"u", "role":"viewer"})
+        for role in ("viewer", "manager"):
+            with self.subTest(role=role), self.assertRaises(PermissionError):
+                region_sync.sync_growth_region("2026-10", "novakid_de", {"username":"u", "role":role})
         with self.assertRaises(ValueError):
-            region_sync.sync_growth_region("2026-12", "novakid_de", {"username":"u", "role":"manager"})
+            region_sync.sync_growth_region("2026-12", "novakid_de", {"username":"u", "role":"admin"})
         load.assert_not_called()
 
     @patch.object(region_sync, "is_configured", return_value=True)
     @patch.object(region_sync, "today_istanbul", return_value=date(2026, 11, 30))
     @patch.object(region_sync, "sync_ad_account", return_value=sync.SyncResult(account_id="act_1"))
     def test_api_test_accepts_one_day_and_rejects_invalid_ranges(self, load, *_):
-        user = {"username":"u", "role":"manager"}
+        user = {"username":"u", "role":"admin"}
         day = date(2026, 11, 29)
         result = region_sync.sync_growth_region("2026-11", "novakid_de", user, since=day, until=day)
         self.assertTrue(result["ok"])

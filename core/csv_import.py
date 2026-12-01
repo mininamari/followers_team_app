@@ -352,6 +352,7 @@ def import_meta(
     manual_start: Optional[date],
     manual_end: Optional[date],
     paid_from_ads_api: bool = False,
+    paid_from_synced_data: bool = False,
 ) -> tuple[int, list[str]]:
     require_permission(user, "upload_meta")
     df = read_csv_any(uploaded_file)
@@ -456,6 +457,12 @@ def import_meta(
         from integrations.ads_paid_followers import save_paid_from_ads_api
 
         _, paid_warnings = save_paid_from_ads_api(period_start, period_end, accounts, user["username"])
+        warnings.extend(paid_warnings)
+    elif paid_from_synced_data:
+        # No Meta API call: reuse the latest completed Ads sync for this period.
+        from integrations.ads_paid_followers import save_paid_from_synced_data
+
+        _, paid_warnings = save_paid_from_synced_data(period_start, period_end, accounts, user["username"])
         warnings.extend(paid_warnings)
     for account in sorted(accounts):
         recalc_final(account, period_start, period_end)

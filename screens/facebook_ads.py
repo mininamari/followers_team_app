@@ -13,6 +13,7 @@ from core.database import connect_db
 from core.db import db_df
 from core.i18n import tr
 from core.style import hero
+from screens._shared import ALL_ACCOUNTS, remember_date_range, remember_single_account, shared_date_range, shared_single_account
 from integrations.ad_naming import profile_from_ad_names as _profile_from_ad_names
 from integrations.ad_naming import region_profile_from_ad_names as _region_profile_from_ad_names
 from integrations.facebook_ads_client import is_configured
@@ -252,16 +253,21 @@ def _add_performance_flags(df: pd.DataFrame, since: date, until: date) -> pd.Dat
     return df
 
 
-def _render_account_totals(account_ids: list[str], since: date, until: date, scope: str) -> None:
+def _render_account_totals(account_ids: list[str], since: date, until: date, scope: str, technical: bool = False) -> None:
     st.markdown("### " + tr("Ad account totals (API)", "Итоги рекламного кабинета (API)"))
     totals = db_df("SELECT * FROM fb_period_totals WHERE period_start=? AND period_end=? AND region_code=?", [since.isoformat(), until.isoformat(), scope])
     totals = totals[totals["account_id"].isin(account_ids)]
     st.caption(tr("Exact synced period and region. Campaign search, BA and Top filters do not affect these account totals. Reach is deduplicated by Meta within each account.", "Точный период и регион синхронизации. Поиск, BA и Top не изменяют итоги кабинета. Meta устраняет повторы охвата внутри каждого кабинета."))
     if totals.empty:
-        st.info(tr("Sync this exact period to load account totals.", "Синхронизируйте этот период для загрузки итогов кабинета."))
+        st.info(
+            tr("Sync this exact period to load account totals.", "Синхронизируйте этот период для загрузки итогов кабинета.")
+            if technical else
+            tr("No account totals for this exact period yet.", "Итогов кабинета за этот точный период пока нет.")
+        )
     else:
         totals["cpf"] = totals["spend"] / totals["followers"].replace(0, float("nan"))
-        st.dataframe(totals[["account_id", "currency", "spend", "impressions", "reach", "clicks", "followers", "cpf", "updated_at"]], hide_index=True, use_container_width=True)
+        columns = ["account_id", "currency", "spend", "impressions", "reach", "clicks", "followers", "cpf"]
+        st.dataframe(totals[columns + (["updated_at"] if technical else [])], hide_index=True, use_container_width=True)
 
 
 def page_facebook_ads(user: dict) -> None:
@@ -278,7 +284,8 @@ def page_facebook_ads(user: dict) -> None:
         ["Campaigns", "Creatives", "Spend", "API data"],
     )
 
-    if not is_configured():
+    technical = has_permission(user, "view_technical")
+    if technical and not is_configured():
         st.warning(
             tr(
                 "META_ACCESS_TOKEN is not configured. Sync is unavailable until a Facebook Marketing API system user token is created in Business Manager and added to environment variables.",
@@ -289,15 +296,16 @@ def page_facebook_ads(user: dict) -> None:
         )
 
     can_manage = has_permission(user, "manage_fb_ads")
-    with st.expander(tr("Automatic Ads updates", "Автоматическое обновление рекламы")):
-        import os
-        st.caption(tr("Every Friday and the 1st of each month", "Каждую пятницу и 1-го числа каждого месяца")
-                   + f" · {int(os.getenv('ADS_SYNC_HOUR', '3')):02d}:00 · {os.getenv('ADS_SYNC_TIMEZONE', 'Europe/Istanbul')}")
-        runs = db_df("SELECT * FROM scheduled_sync_runs ORDER BY scheduled_for DESC LIMIT 8")
-        if runs.empty:
-            st.info(tr("No worker runs recorded. Start the server with python scripts/run_app.py.", "Запусков ещё нет. Сервер должен запускаться командой python scripts/run_app.py."))
-        else:
-            st.dataframe(runs, hide_index=True, use_container_width=True)
+    if technical:
+        with st.expander(tr("Automatic Ads updates", "Автоматическое обновление рекламы")):
+            import os
+            st.caption(tr("Every Friday and the 1st of each month", "Каждую пятницу и 1-го числа каждого месяца")
+                       + f" · {int(os.getenv('ADS_SYNC_HOUR', '3')):02d}:00 · {os.getenv('ADS_SYNC_TIMEZONE', 'Europe/Istanbul')}")
+            runs = db_df("SELECT * FROM scheduled_sync_runs ORDER BY scheduled_for DESC LIMIT 8")
+            if runs.empty:
+                st.info(tr("No worker runs recorded. Start the server with python scripts/run_app.py.", "Запусков ещё нет. Сервер должен запускаться командой python scripts/run_app.py."))
+            else:
+                st.dataframe(runs, hide_index=True, use_container_width=True)
 
     if can_manage:
         with st.expander(tr("Facebook Ad Accounts", "Рекламные аккаунты Facebook"), expanded=False):
@@ -340,15 +348,30 @@ def page_facebook_ads(user: dict) -> None:
 
     accounts_df = db_df("SELECT * FROM fb_ad_accounts WHERE is_active=1 ORDER BY label")
     if accounts_df.empty:
-        st.info(tr("Add a Facebook ad account to start syncing.", "Добавьте рекламный аккаунт Facebook, чтобы начать синхронизацию."))
+        st.info(
+            tr("Add a Facebook ad account to start syncing.", "Добавьте рекламный аккаунт Facebook, чтобы начать синхронизацию.")
+            if can_manage else tr("No ad accounts are configured yet.", "Рекламные кабинеты пока не настроены.")
+        )
         return
 
     st.markdown("### " + tr("Period And Region", "Период и регион"))
     period_col1, period_col2 = st.columns(2)
     default_until = date.today()
     default_since = default_until - timedelta(days=29)
-    since = period_col1.date_input(tr("From", "С"), value=default_since, key="fb_ads_since")
-    until = period_col2.date_input(tr("To", "По"), value=default_until, key="fb_ads_until")
+    # Follow the period chosen on any page; a change here is shared back.
+    st.session_state["fb_ads_since"], st.session_state["fb_ads_until"] = shared_date_range(
+        default_since, default_until, max_until=date.today(),
+    )
+
+    def _remember_period(changed: str) -> None:
+        since_value, until_value = st.session_state["fb_ads_since"], st.session_state["fb_ads_until"]
+        if since_value > until_value:
+            # Moving one end past the other drags the other end along.
+            since_value, until_value = (since_value, since_value) if changed == "since" else (until_value, until_value)
+        remember_date_range(since_value, until_value)
+
+    since = period_col1.date_input(tr("From", "С"), key="fb_ads_since", on_change=_remember_period, args=("since",))
+    until = period_col2.date_input(tr("To", "По"), key="fb_ads_until", on_change=_remember_period, args=("until",))
 
     period_error = ""
     if since > until:
@@ -365,17 +388,24 @@ def page_facebook_ads(user: dict) -> None:
 
     account_ids = accounts_df["account_id"].tolist()
     instagram_profile_regions = _instagram_profile_options(account_ids)
-    region_options: dict[str | None, str] = {
-        None: tr("All Instagram accounts", "Все Instagram-аккаунты"),
+    # A sentinel instead of None: a None selectbox value renders as "no choice".
+    region_options: dict[str, str] = {
+        ALL_ACCOUNTS: tr("All Instagram accounts", "Все Instagram-аккаунты"),
         **{profile: f"@{profile}" for profile in instagram_profile_regions},
     }
+    st.session_state["fb_ads_instagram_account"] = shared_single_account(list(instagram_profile_regions)) or ALL_ACCOUNTS
     selected_instagram_profile = st.selectbox(
         tr("Instagram account / region", "Instagram-аккаунт / регион"),
         options=list(region_options),
         format_func=lambda value: region_options[value],
         key="fb_ads_instagram_account",
+        on_change=lambda: remember_single_account(
+            None if st.session_state["fb_ads_instagram_account"] == ALL_ACCOUNTS else st.session_state["fb_ads_instagram_account"]
+        ),
     )
-    if selected_instagram_profile:
+    if selected_instagram_profile == ALL_ACCOUNTS:
+        selected_instagram_profile = None
+    if technical and selected_instagram_profile:
         selected_region_code = instagram_profile_regions[selected_instagram_profile]
         st.caption(
             tr(
@@ -383,7 +413,7 @@ def page_facebook_ads(user: dict) -> None:
                 f"Объём синхронизации: только кампании @{selected_instagram_profile} с меткой [r:{selected_region_code}].",
             )
         )
-    if not instagram_profile_regions:
+    if technical and not instagram_profile_regions:
         st.caption(
             tr(
                 "Run the first sync for the selected period to discover Instagram accounts connected to this ad account.",
@@ -438,8 +468,12 @@ def page_facebook_ads(user: dict) -> None:
     st.markdown("### " + tr("Campaigns And Ads", "Кампании и объявления"))
     overview = _ads_overview_df(account_ids, since, until, selected_instagram_profile)
     if overview.empty:
-        st.info(tr("No ad rows for this period. Run sync above if needed.", "Нет строк объявлений за этот период. При необходимости запустите синхронизацию."))
-        _render_account_totals(account_ids, since, until, instagram_profile_regions.get(selected_instagram_profile, ""))
+        st.info(
+            tr("No ad rows for this period. Run sync above if needed.", "Нет строк объявлений за этот период. При необходимости запустите синхронизацию.")
+            if can_manage else
+            tr("No ad rows for this period yet.", "За этот период пока нет строк объявлений.")
+        )
+        _render_account_totals(account_ids, since, until, instagram_profile_regions.get(selected_instagram_profile, ""), technical)
         return
 
     overview = enrich_ads(overview, since.isoformat(), until.isoformat())
@@ -536,11 +570,11 @@ def page_facebook_ads(user: dict) -> None:
                 for field, label in (("instagram_permalink_url", "Instagram ↗"), ("preview_shareable_link", "Facebook preview ↗")):
                     if pd.notna(ad[field]) and str(ad[field]).startswith("https://"):
                         st.link_button(label, ad[field])
-                if ad.get("link_error"):
+                if technical and ad.get("link_error"):
                     st.caption(str(ad["link_error"]))
                 st.line_chart(db_df("SELECT date_start, spend, instagram_followers FROM fb_insights WHERE ad_id=? AND date_start>=? AND date_stop<=? ORDER BY date_start", [ad["ad_id"], since.isoformat(), until.isoformat()]).set_index("date_start"))
 
-    _render_account_totals(account_ids, since, until, instagram_profile_regions.get(selected_instagram_profile, ""))
+    _render_account_totals(account_ids, since, until, instagram_profile_regions.get(selected_instagram_profile, ""), technical)
 
     st.markdown("### " + tr("Creative Tags", "Теги креативов"))
     st.caption(

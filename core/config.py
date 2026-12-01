@@ -27,15 +27,16 @@ ROLE_LABELS = {
     ROLE_VIEWER: "Viewer",
 }
 PERMISSIONS = {
+    # Only admins call Meta / Instagram APIs (heavy, slow requests) and see
+    # technical details such as sync results, tokens and cabinet settings.
     ROLE_ADMIN: {
         "view_dashboard", "view_reports", "export_reports", "upload_meta",
         "edit_reports", "view_history", "manage_users", "manage_backups",
-        "view_fb_ads", "manage_fb_ads", "sync_instagram",
+        "view_fb_ads", "manage_fb_ads", "sync_instagram", "run_api_sync", "view_technical",
     },
     ROLE_MANAGER: {
         "view_dashboard", "view_reports", "export_reports", "upload_meta",
-        "edit_reports", "view_history",
-        "view_fb_ads", "manage_fb_ads", "sync_instagram",
+        "edit_reports", "view_history", "view_fb_ads",
     },
     ROLE_VIEWER: {"view_dashboard", "view_reports", "export_reports", "view_history", "view_fb_ads"},
 }
