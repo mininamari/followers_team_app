@@ -35,7 +35,7 @@ PROFILE_REGION_DEFAULTS = {
     "novakid_korea": "kr",
     "novakidpolska": "pl",
     "novakid_romania": "ro",
-    "novakidschool": "school",
+    "novakid_english": "school",
     "novakidturkiye": "tr",
 }
 
