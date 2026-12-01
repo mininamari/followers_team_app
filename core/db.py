@@ -388,38 +388,51 @@ def backfill_monthly_follower_totals(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
-# Tables keyed by account, with the rest of their primary key.
-ACCOUNT_KEYED_TABLES = {
-    "meta_publications": ("period_start", "period_end", "publication_id"),
-    "pr_ads": ("period_start", "period_end", "publication_id"),
-    "final_results": ("period_start", "period_end", "publication_id"),
-    "follower_overrides": ("period_start", "period_end", "publication_id"),
-    "monthly_follower_totals": ("period_start", "period_end"),
-    "growth_monthly_inputs": ("month",),
-}
-
-
 def merge_known_account_aliases(conn) -> None:
-    """Move rows stored under an old or misspelled account name to the canonical one.
-
-    History is kept: alias rows are renamed. Where the canonical account already
-    has a row with the same key, the canonical row wins and the alias row is dropped.
-    """
+    """Merge account names created by older import suggestions into canonical usernames."""
     for alias, canonical in ACCOUNT_ALIASES.items():
-        for table, key_columns in ACCOUNT_KEYED_TABLES.items():
-            same_key = " AND ".join(f"c.{column}={table}.{column}" for column in key_columns)
-            conn.execute(
-                f"""
-                DELETE FROM {table}
-                WHERE account=? AND EXISTS (
-                    SELECT 1 FROM {table} c WHERE c.account=? AND {same_key}
-                )
-                """,
-                (alias, canonical),
-            )
-            conn.execute(f"UPDATE {table} SET account=? WHERE account=?", (canonical, alias))
+        pr_rows = conn.execute(
+            """
+            SELECT period_start, period_end, month, publication_id, pr_followers,
+                   spend_usd, pr_filename, uploaded_by, uploaded_at
+            FROM pr_ads WHERE account=?
+            """,
+            (alias,),
+        ).fetchall()
+        conn.executemany(
+            """
+            INSERT INTO pr_ads(
+                account, period_start, period_end, month, publication_id, pr_followers,
+                spend_usd, pr_filename, uploaded_by, uploaded_at
+            ) VALUES(?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(account, period_start, period_end, publication_id) DO NOTHING
+            """,
+            [(canonical, *tuple(row)) for row in pr_rows],
+        )
+
+        override_rows = conn.execute(
+            """
+            SELECT period_start, period_end, publication_id, manual_pr_followers, updated_by, updated_at
+            FROM follower_overrides WHERE account=?
+            """,
+            (alias,),
+        ).fetchall()
+        conn.executemany(
+            """
+            INSERT INTO follower_overrides(
+                account, period_start, period_end, publication_id,
+                manual_pr_followers, updated_by, updated_at
+            ) VALUES(?,?,?,?,?,?,?)
+            ON CONFLICT(account, period_start, period_end, publication_id) DO NOTHING
+            """,
+            [(canonical, *tuple(row)) for row in override_rows],
+        )
+
+        conn.execute("DELETE FROM follower_overrides WHERE account=?", (alias,))
+        conn.execute("DELETE FROM final_results WHERE account=?", (alias,))
+        conn.execute("DELETE FROM monthly_follower_totals WHERE account=?", (alias,))
+        conn.execute("DELETE FROM pr_ads WHERE account=?", (alias,))
         conn.execute("UPDATE uploads SET account=? WHERE account=?", (canonical, alias))
-        conn.execute("UPDATE ig_media SET account=? WHERE account=?", (canonical, alias))
         conn.execute("UPDATE fb_ad_accounts SET novakid_account=? WHERE novakid_account=?", (canonical, alias))
     conn.commit()
 

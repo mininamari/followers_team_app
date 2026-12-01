@@ -9,7 +9,6 @@ from unittest.mock import patch
 import pandas as pd
 
 from core import db, database
-from core import csv_import
 from core.ads_reporting import enrich_ads, ads_totals, report_ad_names
 from core.growth import INPUT_COLUMNS, calculate_growth, growth_totals, reference_rows, save_growth_inputs, save_follower_snapshot, growth_report
 from integrations.ad_naming import is_ba_campaign, publication_candidates, growth_channel, is_partnership_ad
@@ -284,27 +283,6 @@ class GrowthDatabaseTests(unittest.TestCase):
         result = enrich_ads(ads, "2026-10-01", "2026-10-31")
         self.assertEqual(result.meta_followers.tolist(), [20])
         self.assertEqual(result.cpf_meta.tolist(), [0.5])
-    def test_renamed_account_history_moves_to_current_name(self):
-        with database.connect_db() as conn:
-            for month, pub, follows in (("2026-09", "900", 5), ("2026-10", "111", 99)):
-                start = month + "-01"
-                end = "2026-09-30" if month == "2026-09" else "2026-10-31"
-                conn.execute("""INSERT INTO meta_publications(account,period_start,period_end,month,publication_id,meta_followers,uploaded_by,uploaded_at)
-                    VALUES('novakidschool',?,?,?,?,?,'u','now')""", (start, end, month, pub, follows))
-            conn.execute("""INSERT INTO meta_publications(account,period_start,period_end,month,publication_id,meta_followers,uploaded_by,uploaded_at)
-                VALUES('novakid_english','2026-10-01','2026-10-31','2026-10','111',7,'u','now')""")
-            conn.execute("INSERT INTO follower_overrides VALUES('novakidschool','2026-09-01','2026-09-30','900',2,'u','now')")
-            conn.execute("INSERT INTO growth_monthly_inputs(account,month,total_new_followers,updated_by,updated_at) VALUES('novakidschool','2026-09',40,'u','now')")
-            db.merge_known_account_aliases(conn)
-        meta = db.db_df("SELECT account, publication_id, meta_followers FROM meta_publications WHERE account IN ('novakidschool','novakid_english') ORDER BY publication_id")
-        self.assertEqual(meta.values.tolist(), [["novakid_english", "111", 7], ["novakid_english", "900", 5]])
-        self.assertEqual(db.db_df("SELECT account FROM follower_overrides").account.tolist(), ["novakid_english"])
-        self.assertEqual(db.db_df("SELECT account FROM growth_monthly_inputs WHERE month='2026-09'").account.tolist(), ["novakid_english"])
-
-    def test_old_username_in_meta_export_maps_to_current(self):
-        self.assertEqual(csv_import.canonical_account("novakidschool"), "novakid_english")
-        self.assertEqual(csv_import.canonical_account("@NovakidSchool"), "novakid_english")
-        self.assertEqual(csv_import.canonical_account("novakid_de"), "novakid_de")
 
     def test_report_names_keep_prefix(self):
         result = report_ad_names(pd.DataFrame([dict(account="novakid_de", period_start="2026-10-01", period_end="2026-10-31", publication_id="111")]))

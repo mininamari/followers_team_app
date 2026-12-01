@@ -9,7 +9,6 @@ import pandas as pd
 
 from core.auth import require_permission
 from core.config import (
-    ACCOUNT_ALIASES,
     UPLOAD_DIR,
     META_ID_COL,
     META_FOLLOWERS_COL,
@@ -28,11 +27,6 @@ from core.follower_totals import period_follower_rows, period_follower_totals
 
 
 # -------------------- generic helpers --------------------
-
-def canonical_account(account: str) -> str:
-    """Map an old Instagram username (e.g. before a rename) to the current one."""
-    return ACCOUNT_ALIASES.get(account.lstrip("@").lower(), account)
-
 
 def is_novakid_account(account: object) -> bool:
     return str(account).strip().lstrip("@").lower().startswith("novakid")
@@ -112,11 +106,11 @@ def infer_accounts_from_meta(df: pd.DataFrame) -> list[str]:
     df, _ = normalize_meta_columns(df)
     if META_ACCOUNT_USERNAME_COL not in df.columns:
         return []
-    return sorted({
-        canonical_account(str(x).strip())
+    return sorted([
+        str(x).strip()
         for x in df[META_ACCOUNT_USERNAME_COL].dropna().unique()
         if is_novakid_account(x)
-    })
+    ])
 
 
 def read_table_any(uploaded_file) -> pd.DataFrame:
@@ -380,7 +374,7 @@ def import_meta(
         df[META_REACH_COL] = 0
         warnings.append(tr("The Meta file has no reach column; publications were saved with reach 0.", "В Meta-файле нет колонки охвата; для публикаций сохранено значение 0."))
     df[META_REACH_COL] = to_number(df[META_REACH_COL]).astype(int)
-    df[META_ACCOUNT_USERNAME_COL] = df[META_ACCOUNT_USERNAME_COL].astype(str).str.strip().map(canonical_account)
+    df[META_ACCOUNT_USERNAME_COL] = df[META_ACCOUNT_USERNAME_COL].astype(str).str.strip()
     if META_ACCOUNT_NAME_COL not in df.columns:
         df[META_ACCOUNT_NAME_COL] = ""
 

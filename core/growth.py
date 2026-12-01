@@ -17,7 +17,7 @@ REGIONS = {
     "AE/ARAB/SA": "novakid_mena", "CZ/SK": "novakid_czech", "DE": "novakid_de",
     "ES": "novakidespana", "FR": "novakid_france", "IL": "novakid_israel",
     "IT": "novakiditalia", "JP": "novakid_jp", "KR": "novakid_korea",
-    "PL": "novakidpolska", "RO": "novakid_romania", "RU": "novakid_english",
+    "PL": "novakidpolska", "RO": "novakid_romania", "RU": "novakidschool",
     "TR": "novakidturkiye", "GLOBAL": "novakid_global",
 }
 INPUT_COLUMNS = ["total_new_followers", "smm_followers", "smm_spend", "ba_followers", "ba_spend",

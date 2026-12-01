@@ -16,7 +16,7 @@ REGION_PROFILE_FALLBACKS = {
     "kr": "novakid_korea",
     "pl": "novakidpolska",
     "ro": "novakid_romania",
-    "school": "novakid_english",
+    "school": "novakidschool",
     "tr": "novakidturkiye",
     "ww": "novakid_global",
 }
