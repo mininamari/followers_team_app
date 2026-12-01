@@ -61,6 +61,8 @@ META_COLUMN_ALIASES = {
 ACCOUNT_ALIASES = {
     "novakid_italia": "novakiditalia",
     "novakid_spain": "novakidespana",
+    # The RU account was renamed on Instagram; novakid_english is current.
+    "novakidschool": "novakid_english",
 }
 
 REQUIRED_META = [META_ID_COL, META_FOLLOWERS_COL, META_LINK_COL, META_ACCOUNT_USERNAME_COL, META_PUBLISHED_AT_COL]
