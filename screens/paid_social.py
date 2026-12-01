@@ -14,6 +14,7 @@ from core.i18n import tr
 from core.style import hero
 from integrations.growth_region_sync import region_options, region_preview, region_sources, sync_growth_region, today_istanbul
 from core.ad_accounts import account_profile
+from screens._shared import remember_month, remember_shared_accounts, shared_month
 
 
 def manual_region_sync(user: dict, month: str) -> None:
@@ -114,11 +115,24 @@ def page_paid_social(user: dict) -> None:
         "Monthly growth is the difference between follower snapshots on the first day of consecutive months. SMM = [c:smm] campaigns excluding a:ba; BA = a:ba campaigns. Partnership ads are excluded entirely, including their follows and spend. Other ads enter Paid Social. Mix = growth − SMM − BA − Paid Social − Organic.",
         "Месячный прирост — разница числа подписчиков на 1-е число двух соседних месяцев. SMM = кампании [c:smm] без a:ba; BA = кампании a:ba. Partnership-объявления полностью исключаются вместе с подписчиками и расходами. Остальные объявления попадают в Paid Social. Mix = прирост − SMM − BA − Paid Social − Organic."
     ))
-    month_date = st.date_input(tr("Reporting month", "Отчётный месяц"), value=today_istanbul().replace(day=1))
+    # Month and regions follow the choice made on any page and are shared back.
+    current = shared_month(today_istanbul().strftime("%Y-%m"))
+    st.session_state["growth_month"] = date.fromisoformat(current + "-01")
+    month_date = st.date_input(
+        tr("Reporting month", "Отчётный месяц"), key="growth_month",
+        on_change=lambda: remember_month(st.session_state["growth_month"].strftime("%Y-%m")),
+    )
     month = month_date.strftime("%Y-%m")
     manual_region_sync(user, month)
     result, saved = growth_report(month)
-    selected = st.multiselect(tr("Regions", "Регионы"), result["account"].tolist())
+    region_choices = result["account"].tolist()
+    st.session_state["growth_regions"] = [
+        account for account in st.session_state.get("filter_accounts", []) if account in region_choices
+    ]
+    selected = st.multiselect(
+        tr("Regions", "Регионы"), region_choices, key="growth_regions",
+        on_change=remember_shared_accounts, args=("growth_regions", region_choices),
+    )
     shown = result[result["account"].isin(selected)] if selected else result
     columns = ["account", "followers_start", "followers_end", "total_new_followers"]
     for prefix in ("smm", "ba", "paid_social"):
@@ -137,7 +151,8 @@ def page_paid_social(user: dict) -> None:
     st.download_button("Excel", dataframe_to_excel_bytes(final), "paid_social_growth.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     with st.expander(tr("Automatic SMM / BA / Paid Social values", "Автоматические значения SMM / BA / Paid Social")):
         st.dataframe(shown[["account", "smm_api_followers", "smm_api_spend", "ba_api_followers", "ba_api_spend", "paid_social_api_followers", "paid_social_api_spend"]], hide_index=True)
-        st.caption(tr("Full calendar-month Ads sync is required, for all regions or this region. Imported/manual values take precedence.", "Нужна синхронизация Ads за полный календарный месяц: всех регионов или выбранного региона. Импортированные и ручные значения имеют приоритет."))
+        if has_permission(user, "view_technical"):
+            st.caption(tr("Full calendar-month Ads sync is required, for all regions or this region. Imported/manual values take precedence.", "Нужна синхронизация Ads за полный календарный месяц: всех регионов или выбранного региона. Импортированные и ручные значения имеют приоритет."))
     if has_permission(user, "edit_reports"):
         with st.expander(tr("Monthly inputs and corrections", "Месячные данные и корректировки")):
             inputs = pd.DataFrame({"account": result["account"], "month": month}).merge(saved.drop(columns="month"), on="account", how="left")

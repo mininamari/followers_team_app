@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pandas as pd
 
 from core import db, database
+from core import csv_import
 from core.ads_reporting import enrich_ads, ads_totals, report_ad_names
 from core.growth import INPUT_COLUMNS, calculate_growth, growth_totals, reference_rows, save_growth_inputs, save_follower_snapshot, growth_report
 from integrations.ad_naming import is_ba_campaign, publication_candidates, growth_channel, is_partnership_ad
@@ -128,7 +129,7 @@ class GrowthDatabaseTests(unittest.TestCase):
     @patch.object(region_sync, "sync_ad_account", return_value=sync.SyncResult(account_id="x"))
     def test_israel_loads_dedicated_cabinet_without_tag_and_skips_france(self, load, *_):
         self.add_israel_cabinet()
-        result = region_sync.sync_growth_region("2026-10", "novakid_israel", {"username":"u","role":"manager"},
+        result = region_sync.sync_growth_region("2026-10", "novakid_israel", {"username":"u","role":"admin"},
                                                since=date(2026,10,3), until=date(2026,10,3))
         self.assertTrue(result["ok"])
         calls = {c.args[0]: c.kwargs for c in load.call_args_list}
@@ -212,7 +213,7 @@ class GrowthDatabaseTests(unittest.TestCase):
     @patch.object(region_sync, "today_istanbul", return_value=date(2026, 10, 15))
     @patch.object(region_sync, "sync_ad_account", return_value=sync.SyncResult(account_id="act_1"))
     def test_manual_region_load_is_scoped_and_clamps_current_month(self, load, *_):
-        result = region_sync.sync_growth_region("2026-10", "novakid_de", {"username":"u", "role":"manager"})
+        result = region_sync.sync_growth_region("2026-10", "novakid_de", {"username":"u", "role":"admin"})
         self.assertTrue(result["ok"])
         self.assertEqual(result["until"], "2026-10-15")
         load.assert_called_once_with("act_1", date(2026,10,1), date(2026,10,15), triggered_by="u", region_code="de", profile_name="novakid_de")
@@ -225,24 +226,25 @@ class GrowthDatabaseTests(unittest.TestCase):
     def test_failed_region_account_does_not_produce_success_preview(self, load, *_):
         with database.connect_db() as conn:
             conn.execute("INSERT INTO fb_ad_accounts VALUES('act_2','Other',NULL,1,'now')")
-        result = region_sync.sync_growth_region("2026-10", "novakid_de", {"username":"u", "role":"manager"})
+        result = region_sync.sync_growth_region("2026-10", "novakid_de", {"username":"u", "role":"admin"})
         self.assertFalse(result["ok"])
         self.assertIn("failed", result["messages"][-1])
 
     @patch.object(region_sync, "today_istanbul", return_value=date(2026, 11, 30))
     @patch.object(region_sync, "sync_ad_account")
     def test_region_sync_rejects_viewer_and_future_before_api(self, load, _today):
-        with self.assertRaises(PermissionError):
-            region_sync.sync_growth_region("2026-10", "novakid_de", {"username":"u", "role":"viewer"})
+        for role in ("viewer", "manager"):
+            with self.subTest(role=role), self.assertRaises(PermissionError):
+                region_sync.sync_growth_region("2026-10", "novakid_de", {"username":"u", "role":role})
         with self.assertRaises(ValueError):
-            region_sync.sync_growth_region("2026-12", "novakid_de", {"username":"u", "role":"manager"})
+            region_sync.sync_growth_region("2026-12", "novakid_de", {"username":"u", "role":"admin"})
         load.assert_not_called()
 
     @patch.object(region_sync, "is_configured", return_value=True)
     @patch.object(region_sync, "today_istanbul", return_value=date(2026, 11, 30))
     @patch.object(region_sync, "sync_ad_account", return_value=sync.SyncResult(account_id="act_1"))
     def test_api_test_accepts_one_day_and_rejects_invalid_ranges(self, load, *_):
-        user = {"username":"u", "role":"manager"}
+        user = {"username":"u", "role":"admin"}
         day = date(2026, 11, 29)
         result = region_sync.sync_growth_region("2026-11", "novakid_de", user, since=day, until=day)
         self.assertTrue(result["ok"])
@@ -283,6 +285,27 @@ class GrowthDatabaseTests(unittest.TestCase):
         result = enrich_ads(ads, "2026-10-01", "2026-10-31")
         self.assertEqual(result.meta_followers.tolist(), [20])
         self.assertEqual(result.cpf_meta.tolist(), [0.5])
+    def test_renamed_account_history_moves_to_current_name(self):
+        with database.connect_db() as conn:
+            for month, pub, follows in (("2026-09", "900", 5), ("2026-10", "111", 99)):
+                start = month + "-01"
+                end = "2026-09-30" if month == "2026-09" else "2026-10-31"
+                conn.execute("""INSERT INTO meta_publications(account,period_start,period_end,month,publication_id,meta_followers,uploaded_by,uploaded_at)
+                    VALUES('novakidschool',?,?,?,?,?,'u','now')""", (start, end, month, pub, follows))
+            conn.execute("""INSERT INTO meta_publications(account,period_start,period_end,month,publication_id,meta_followers,uploaded_by,uploaded_at)
+                VALUES('novakid_english','2026-10-01','2026-10-31','2026-10','111',7,'u','now')""")
+            conn.execute("INSERT INTO follower_overrides VALUES('novakidschool','2026-09-01','2026-09-30','900',2,'u','now')")
+            conn.execute("INSERT INTO growth_monthly_inputs(account,month,total_new_followers,updated_by,updated_at) VALUES('novakidschool','2026-09',40,'u','now')")
+            db.merge_known_account_aliases(conn)
+        meta = db.db_df("SELECT account, publication_id, meta_followers FROM meta_publications WHERE account IN ('novakidschool','novakid_english') ORDER BY publication_id")
+        self.assertEqual(meta.values.tolist(), [["novakid_english", "111", 7], ["novakid_english", "900", 5]])
+        self.assertEqual(db.db_df("SELECT account FROM follower_overrides").account.tolist(), ["novakid_english"])
+        self.assertEqual(db.db_df("SELECT account FROM growth_monthly_inputs WHERE month='2026-09'").account.tolist(), ["novakid_english"])
+
+    def test_old_username_in_meta_export_maps_to_current(self):
+        self.assertEqual(csv_import.canonical_account("novakidschool"), "novakid_english")
+        self.assertEqual(csv_import.canonical_account("@NovakidSchool"), "novakid_english")
+        self.assertEqual(csv_import.canonical_account("novakid_de"), "novakid_de")
 
     def test_report_names_keep_prefix(self):
         result = report_ad_names(pd.DataFrame([dict(account="novakid_de", period_start="2026-10-01", period_end="2026-10-31", publication_id="111")]))

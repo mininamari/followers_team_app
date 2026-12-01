@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import calendar
+from datetime import date, timedelta
+
 import pandas as pd
 import streamlit as st
 
@@ -11,6 +14,90 @@ from core.i18n import tr
 
 def remember_shared_filter(widget_key: str, state_key: str) -> None:
     st.session_state[state_key] = st.session_state[widget_key]
+
+
+def remember_shared_accounts(widget_key: str, options: list[str]) -> None:
+    """Store a page's account choice, keeping shared accounts this page does not list."""
+    kept = [a for a in st.session_state.get("filter_accounts", []) if a not in options]
+    st.session_state["filter_accounts"] = [*st.session_state[widget_key], *kept]
+
+
+def _ensure_shared_state() -> None:
+    for key, default in (("filter_accounts", []), ("filter_periods", []), ("filter_warnings", False)):
+        st.session_state.setdefault(key, default)
+
+
+def _month_bounds(period: str) -> tuple[date, date]:
+    start = date.fromisoformat(period + "-01")
+    return start, start.replace(day=calendar.monthrange(start.year, start.month)[1])
+
+
+def _months_between(since: date, until: date) -> list[str]:
+    months, current = [], since.replace(day=1)
+    while current <= until:
+        months.append(current.strftime("%Y-%m"))
+        current = (current.replace(day=28) + timedelta(days=4)).replace(day=1)
+    return sorted(months, reverse=True)
+
+
+def shared_date_range(default_since: date, default_until: date, max_until: date | None = None) -> tuple[date, date]:
+    """Date range for pages with From/To pickers, derived from the shared month choice."""
+    _ensure_shared_state()
+    periods = st.session_state["filter_periods"]
+    stored = st.session_state.get("filter_range")
+    if stored and periods and _months_between(*stored) == sorted(periods, reverse=True):
+        since, until = stored
+    elif periods:
+        since, until = _month_bounds(min(periods))[0], _month_bounds(max(periods))[1]
+    else:
+        since, until = default_since, default_until
+    if max_until and until > max_until:
+        until = max(max_until, since)
+    return since, until
+
+
+def remember_date_range(since: date, until: date) -> None:
+    """Share a From/To choice with month-based pages as the months it covers."""
+    _ensure_shared_state()
+    if since > until:
+        return
+    st.session_state["filter_range"] = (since, until)
+    st.session_state["filter_periods"] = _months_between(since, until)
+
+
+def shared_month(default: str) -> str:
+    """Single reporting month for month-based pages: the latest shared month."""
+    _ensure_shared_state()
+    periods = st.session_state["filter_periods"]
+    return max(periods) if periods else default
+
+
+def remember_month(month: str) -> None:
+    _ensure_shared_state()
+    st.session_state["filter_periods"] = [month]
+    st.session_state.pop("filter_range", None)
+
+
+ALL_ACCOUNTS = "__all__"
+
+
+def shared_single_account(options: list[str]) -> str | None:
+    """One account for single-choice pickers: the last one picked, else the first shared one."""
+    _ensure_shared_state()
+    focus = st.session_state.get("filter_account_focus")
+    if focus == ALL_ACCOUNTS:
+        return None
+    shared = st.session_state["filter_accounts"]
+    if focus in options and focus in shared:
+        return focus
+    return next((account for account in shared if account in options), None)
+
+
+def remember_single_account(account: str | None) -> None:
+    _ensure_shared_state()
+    st.session_state["filter_account_focus"] = account or ALL_ACCOUNTS
+    if account and account not in st.session_state["filter_accounts"]:
+        st.session_state["filter_accounts"] = [account]
 
 
 def set_period_picker_year(year: str) -> None:
@@ -101,28 +188,18 @@ def period_picker(container, available_periods: list[str]) -> list[str]:
 def shared_results_filters(df: pd.DataFrame, show_warnings: bool = True) -> tuple[list[str], list[str], bool]:
     accounts = sorted(df["account"].dropna().unique().tolist())
     available_periods = sorted(df["month"].dropna().astype(str).unique().tolist(), reverse=True)
-    defaults = {
-        "filter_accounts": [],
-        "filter_periods": [],
-        "filter_warnings": False,
-    }
-    for key, default in defaults.items():
-        if key not in st.session_state:
-            st.session_state[key] = default
+    _ensure_shared_state()
 
     legacy_period = st.session_state.pop("filter_period", None)
     if legacy_period:
         if not st.session_state["filter_periods"]:
             st.session_state["filter_periods"] = [legacy_period]
 
-    st.session_state["filter_accounts"] = [
+    # Shared choices are kept even when this page has no data for some of
+    # them, so other pages still see them; only the widget shows the overlap.
+    st.session_state["_filter_accounts"] = [
         account for account in st.session_state["filter_accounts"] if account in accounts
     ]
-    st.session_state["filter_periods"] = [
-        period for period in st.session_state["filter_periods"] if period in available_periods
-    ]
-
-    st.session_state["_filter_accounts"] = st.session_state["filter_accounts"]
     st.session_state["_filter_warnings"] = st.session_state["filter_warnings"]
 
     filter_columns = st.columns([1.3, 1.1, .9]) if show_warnings else st.columns(2)
@@ -131,10 +208,10 @@ def shared_results_filters(df: pd.DataFrame, show_warnings: bool = True) -> tupl
         tr("Region / account", "Регион / аккаунт"),
         accounts,
         key="_filter_accounts",
-        on_change=remember_shared_filter,
-        args=("_filter_accounts", "filter_accounts"),
+        on_change=remember_shared_accounts,
+        args=("_filter_accounts", accounts),
     )
-    selected_periods = period_picker(c2, available_periods)
+    selected_periods = [period for period in period_picker(c2, available_periods) if period in available_periods]
     only_warnings = False
     if show_warnings:
         only_warnings = filter_columns[2].checkbox(

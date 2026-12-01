@@ -265,7 +265,7 @@ def save_paid_from_ads_api(
 
 def refresh_paid_from_ads_api(period_start: str, period_end: str, user: dict) -> list[str]:
     """Reload paid followers for an already uploaded Meta period and recalculate it."""
-    require_permission(user, "upload_meta")
+    require_permission(user, "run_api_sync")
     with connect_db() as conn:
         accounts = {
             str(row[0]) for row in conn.execute(
