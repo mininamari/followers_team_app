@@ -292,7 +292,7 @@ def page_organic_posts(user: dict) -> None:
 
     unmatched_api = int((f["source"] == SOURCE_API).sum())
     export_only = int((f["source"] == SOURCE_EXPORT).sum())
-    if unmatched_api or export_only:
+    if has_permission(user, "view_technical") and (unmatched_api or export_only):
         st.caption(tr(
             f"{unmatched_api} API posts have no calculated followers yet (no Meta export for them); {export_only} export posts are not in the API sync.",
             f"У {unmatched_api} постов из API ещё нет рассчитанных подписчиков (нет выгрузки Meta); {export_only} постов из выгрузок нет в синхронизации API.",
